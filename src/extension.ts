@@ -46,7 +46,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "finish_review",
     label: "Finish review",
-    description: "Call once when the review is complete. Writes findings.json and report.md under .go-security/.",
+    description: "Call once when the review is complete. Writes findings.json and report.md under .security-review/.",
     promptSnippet: "Finish the review and write the report files",
     promptGuidelines: ["Use finish_review last, with a narrative of what was covered and what could not be reached."],
     parameters: Type.Object({

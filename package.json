@@ -1,5 +1,5 @@
 {
-  "name": "go-security-analyser",
+  "name": "security-analyser",
   "version": "0.1.0",
   "private": true,
   "type": "module",

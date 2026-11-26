@@ -15,8 +15,8 @@ const good = {
 async function setup(draft: unknown) {
   const root = await mkdtemp(join(tmpdir(), "gsa-"));
   await cp(fixture, root, { recursive: true });
-  await mkdir(join(root, ".go-security"));
-  const p = join(root, ".go-security", "draft.json");
+  await mkdir(join(root, ".security-review"));
+  const p = join(root, ".security-review", "draft.json");
   await writeFile(p, typeof draft === "string" ? draft : JSON.stringify(draft));
   return { root, p };
 }
@@ -31,10 +31,10 @@ test("accepts valid findings, rejects bad ones with reasons, and writes outputs 
   assert.equal(r.rejected.length, 1);
   assert.equal(r.rejected[0].index, 1);
   assert.ok(r.rejected[0].errors.some((e) => e.includes("evidence")));
-  const j = JSON.parse(await readFile(join(root, ".go-security", "findings.json"), "utf8"));
+  const j = JSON.parse(await readFile(join(root, ".security-review", "findings.json"), "utf8"));
   assert.equal(j.findings.length, 1);
   assert.equal(j.narrative, "covered main.go");
-  assert.ok((await readFile(join(root, ".go-security", "report.md"), "utf8")).includes("Command injection"));
+  assert.ok((await readFile(join(root, ".security-review", "report.md"), "utf8")).includes("Command injection"));
 });
 
 test("a bare array of findings is accepted as a draft", async () => {
@@ -55,7 +55,7 @@ test("an empty draft still writes both files", async () => {
   const { root, p } = await setup({ findings: [], narrative: "nothing found" });
   const r = await processDraft(root, p);
   assert.equal(r.accepted, 0);
-  assert.ok((await readFile(join(root, ".go-security", "report.md"), "utf8")).includes("No findings reported"));
+  assert.ok((await readFile(join(root, ".security-review", "report.md"), "utf8")).includes("No findings reported"));
 });
 
 test("unparseable JSON throws an error naming the draft", async () => {

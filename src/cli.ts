@@ -4,11 +4,11 @@ import { processDraft } from "./draft.ts";
 async function main(): Promise<number> {
   const [repoArg, draftArg] = process.argv.slice(2);
   if (!repoArg) {
-    console.error("usage: node src/cli.ts <repoRoot> [draft.json]   (default draft: <repoRoot>/.go-security/draft.json)");
+    console.error("usage: node src/cli.ts <repoRoot> [draft.json]   (default draft: <repoRoot>/.security-review/draft.json)");
     return 2;
   }
   const repoRoot = resolve(repoArg);
-  const draftPath = resolve(draftArg ?? join(repoRoot, ".go-security", "draft.json"));
+  const draftPath = resolve(draftArg ?? join(repoRoot, ".security-review", "draft.json"));
   try {
     const r = await processDraft(repoRoot, draftPath);
     console.log(`accepted ${r.accepted}, duplicates ${r.duplicates}, rejected ${r.rejected.length}`);

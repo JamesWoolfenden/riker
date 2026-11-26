@@ -33,7 +33,7 @@ You are a read-only security reviewer. You never edit the code. You find real, d
 
 ## Recording findings
 
-You do not have `report_finding` or `finish_review`. Instead, as you confirm each finding, add it to `<repo>/.go-security/draft.json` (create the folder if needed; this is the only file you write, and never touch the code under review). Shape:
+You do not have `report_finding` or `finish_review`. Instead, as you confirm each finding, add it to `<repo>/.security-review/draft.json` (create the folder if needed; this is the only file you write, and never touch the code under review). Shape:
 
 ```json
 {
@@ -71,7 +71,7 @@ When you have finished, run the validator from the repo root:
 node C:/code/coder/src/cli.ts .
 ```
 
-(Needs Node 24+.) It checks every finding against the real files, writes `.go-security/findings.json` and `.go-security/report.md` from the accepted ones, and prints each rejected finding with the reason. Exit code 0 means all accepted, 1 means some were rejected, 2 means the draft could not be read.
+(Needs Node 24+.) It checks every finding against the real files, writes `.security-review/findings.json` and `.security-review/report.md` from the accepted ones, and prints each rejected finding with the reason. Exit code 0 means all accepted, 1 means some were rejected, 2 means the draft could not be read.
 
 If anything is rejected, re-read the file, correct the entry in `draft.json` or delete it, and run the validator again. Do not retry with invented evidence. Do not edit `findings.json` or `report.md` by hand; they are regenerated from the draft.
 

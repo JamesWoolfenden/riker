@@ -32,7 +32,7 @@ export class FindingStore {
   }
 
   get outDir(): string {
-    return join(this.repoRoot, ".go-security");
+    return join(this.repoRoot, ".security-review");
   }
 
   async writeJson(): Promise<string> {

@@ -52,4 +52,4 @@ If `report_finding` rejects a finding, read the message, re-read the file, then 
 
 ## Finishing
 
-When done, call `finish_review` once with a short narrative: which entry points and directories you covered, what you could not reach or verify, and any residual risk. If you found nothing, say what you checked. `finish_review` writes `.go-security/findings.json` and `.go-security/report.md`.
+When done, call `finish_review` once with a short narrative: which entry points and directories you covered, what you could not reach or verify, and any residual risk. If you found nothing, say what you checked. `finish_review` writes `.security-review/findings.json` and `.security-review/report.md`.

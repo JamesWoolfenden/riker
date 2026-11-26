@@ -1,4 +1,4 @@
-# Go security analyser on the pi harness: design
+# Security analyser on the pi harness: design
 
 Date: 2026-11-25. Status: approved by the user in conversation.
 
@@ -67,7 +67,7 @@ the agent. Confirm pi's exact tool-restriction flags after install.
 - Registers `report_finding` with a typed schema: title, severity, confidence,
   CWE, `file`, `line`, quoted evidence, data-flow trace, suggested fix.
 - Collects findings during the run. At the end writes `findings.json` (source
-  of truth) and renders `report.md` from it, both into `.go-security/` in the
+  of truth) and renders `report.md` from it, both into `.security-review/` in the
   scanned repo.
 - Validation (builder's call, agreed in conversation): reject a finding if
   the file or line does not exist, or if the quoted evidence is not on that
@@ -81,7 +81,7 @@ without changing the prompt.
 ## Constraints
 
 - Windows 11 host. Go 1.27 and Node 24 are installed. `pi` is not installed yet.
-- Findings are written only under `.go-security/`, never into the code under
+- Findings are written only under `.security-review/`, never into the code under
   review.
 
 ## Left to the builder
@@ -106,3 +106,9 @@ Approved by the user in conversation ("yes") after the Go version passed its che
   zero findings on clean, source unchanged).
 - Non-goals unchanged. A single auto-detecting skill was considered and rejected: the checklists are long, and
   separate skills keep each prompt focused.
+
+## Addendum 2026-11-26: output folder renamed
+
+The output folder is now `.security-review/` (was `.go-security/`) because the analyser covers Go, JavaScript/TypeScript
+and Python. Earlier references in this document and the plan were updated to match. Existing `.go-security/` results
+from before the rename are not read by `security-fix`; re-run the review or move the files.

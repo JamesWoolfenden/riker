@@ -26,13 +26,13 @@ test("same file and line with a different CWE is kept", async () => {
   assert.equal(s.findings.length, 2);
 });
 
-test("writeJson creates .go-security/findings.json with findings and narrative", async () => {
+test("writeJson creates .security-review/findings.json with findings and narrative", async () => {
   const root = await tmp();
   const s = new FindingStore(root);
   s.add(f());
   s.setNarrative("covered main.go");
   const p = await s.writeJson();
-  assert.equal(p, join(root, ".go-security", "findings.json"));
+  assert.equal(p, join(root, ".security-review", "findings.json"));
   const parsed = JSON.parse(await readFile(p, "utf8"));
   assert.deepEqual(parsed, { findings: [f()], narrative: "covered main.go" });
 });

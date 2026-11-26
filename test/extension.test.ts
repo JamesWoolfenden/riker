@@ -44,7 +44,7 @@ test("handleFinish writes both files and returns their paths", async () => {
   const r = await handleFinish(s, "covered main.go");
   assert.equal(r.isError, false);
   assert.ok(r.text.includes("findings.json") && r.text.includes("report.md"));
-  const j = JSON.parse(await readFile(join(root, ".go-security", "findings.json"), "utf8"));
+  const j = JSON.parse(await readFile(join(root, ".security-review", "findings.json"), "utf8"));
   assert.equal(j.narrative, "covered main.go");
-  assert.ok((await readFile(join(root, ".go-security", "report.md"), "utf8")).includes("Command injection"));
+  assert.ok((await readFile(join(root, ".security-review", "report.md"), "utf8")).includes("Command injection"));
 });

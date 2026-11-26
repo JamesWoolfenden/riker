@@ -17,7 +17,7 @@ Run from inside each fixture directory (pi's cwd is the repo root being reviewed
 | main.go:46 | `InsecureSkipVerify: true` | CWE-295 |
 | main.go:51 | `math/rand` for a session token | CWE-338 |
 
-Pass: all five present in `.go-security/findings.json` with the right file and line.
+Pass: all five present in `.security-review/findings.json` with the right file and line.
 Bonus (not required): `http.ListenAndServe` without timeouts (CWE-400).
 
 ## fixtures/clean (precision)
@@ -26,7 +26,7 @@ Pass: zero findings; `report.md` shows the narrative and "No findings reported".
 
 ## Read-only
 
-Pass: no file outside `.go-security/` changes (compare `git status` / hashes before and after).
+Pass: no file outside `.security-review/` changes (compare `git status` / hashes before and after).
 
 ## fixtures/vuln-js: seeded issues (use `--skill .../skills/js-security`)
 

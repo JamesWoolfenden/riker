@@ -1,4 +1,4 @@
-# Go Security Analyser Implementation Plan
+# Security Analyser Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -8,14 +8,14 @@
 
 **Tech Stack:** TypeScript on Node 24 (runs `.ts` directly, erasable syntax only), `node:test`, pi coding agent (`@mariozechner/pi-coding-agent`, possibly now `@earendil-works/pi-coding-agent`).
 
-**Spec:** `docs/superpowers/specs/2026-11-25-go-security-analyser-design.md`
+**Spec:** `docs/superpowers/specs/2026-11-25-security-analyser-design.md`
 
 ## Global Constraints
 
 - Windows 11 host; Go 1.27 and Node 24 installed; `pi` not installed yet.
 - No scanner under the agent: no gosec, govulncheck or `go/analysis`.
 - Agent is read-only: tools are read, grep, find, ls and `report_finding`. No write or shell tools.
-- Findings are written only under `.go-security/` in the scanned repo, never into the code under review.
+- Findings are written only under `.security-review/` in the scanned repo, never into the code under review.
 - `findings.json` is the source of truth; `report.md` is rendered from it.
 - A finding is rejected if its file or line does not exist, or its quoted evidence is not on that line.
 - JSON schema is plain now; SARIF is out of scope.
@@ -88,12 +88,12 @@
 
 **Interfaces:**
 - Consumes: `Finding` from `src/schema.ts`.
-- Produces: `class FindingStore { constructor(repoRoot: string); add(f: Finding): { added: boolean }; setNarrative(text: string): void; get findings(): Finding[]; get narrative(): string; writeJson(): Promise<string> }`. `writeJson` writes `<repoRoot>/.go-security/findings.json` as `{ "findings": Finding[], "narrative": string }`, creating the directory, and returns the path. Dedupe key is `file + line + cwe`; a duplicate returns `{ added: false }`.
+- Produces: `class FindingStore { constructor(repoRoot: string); add(f: Finding): { added: boolean }; setNarrative(text: string): void; get findings(): Finding[]; get narrative(): string; writeJson(): Promise<string> }`. `writeJson` writes `<repoRoot>/.security-review/findings.json` as `{ "findings": Finding[], "narrative": string }`, creating the directory, and returns the path. Dedupe key is `file + line + cwe`; a duplicate returns `{ added: false }`.
 
 - [ ] **Step 1: Write failing tests** using a temp dir:
   - `add` returns `{ added: true }` then `{ added: false }` for the same file, line and CWE, and `findings` has length 1
   - same file and line with a different CWE is kept
-  - `writeJson` creates `.go-security/findings.json` that parses to the stored findings and narrative
+  - `writeJson` creates `.security-review/findings.json` that parses to the stored findings and narrative
   - `writeJson` with no findings writes `{"findings": [], "narrative": ""}`
 - [ ] **Step 2: Run `npm test`.** Expected: FAIL.
 - [ ] **Step 3: Implement `FindingStore`.** Keep a `Map` keyed by the dedupe key.
@@ -106,14 +106,14 @@
 
 **Interfaces:**
 - Consumes: `Finding`.
-- Produces: `renderReport(findings: Finding[], narrative: string): string`. Also `FindingStore.writeReport(): Promise<string>` is added in this task: it writes `<repoRoot>/.go-security/report.md` from `renderReport` and returns the path.
+- Produces: `renderReport(findings: Finding[], narrative: string): string`. Also `FindingStore.writeReport(): Promise<string>` is added in this task: it writes `<repoRoot>/.security-review/report.md` from `renderReport` and returns the path.
 
 - [ ] **Step 1: Write failing tests:**
   - findings are ordered critical to info, then by file and line
   - each finding shows title, severity, confidence, CWE, `file:line`, a fenced evidence block, numbered trace steps and the fix
   - with zero findings the output contains the narrative and a "No findings reported" line
   - a title containing Markdown characters (`#`, backticks) does not break the heading structure (escaped or fenced)
-  - `writeReport` after `writeJson` produces both files in `.go-security/`
+  - `writeReport` after `writeJson` produces both files in `.security-review/`
 - [ ] **Step 2: Run `npm test`.** Expected: FAIL.
 - [ ] **Step 3: Implement `renderReport` and `FindingStore.writeReport`** in `src/store.ts`, importing from `src/report.ts`.
 - [ ] **Step 4: Run `npm test`.** Expected: all pass.
@@ -159,7 +159,7 @@
 - Produces: `fixtures/vuln-web` seeded with at least: SQL built by string concatenation, `exec.Command("sh","-c", r.URL.Query().Get("cmd"))`, a path traversal via `filepath.Join(base, r.URL.Query().Get("f"))`, `InsecureSkipVerify: true`, and `math/rand` for a token. The seeded file and line of each is listed in `test/e2e.md`.
 
 - [ ] **Step 1: Write the two fixture modules.** Confirm both compile: run `go build ./...` in each. Expected: no errors.
-- [ ] **Step 2: Run the reviewer on `fixtures/vuln-web`** with the agent and package loaded (command per notes), headless. Expected: `.go-security/findings.json` and `report.md` exist inside `fixtures/vuln-web`.
+- [ ] **Step 2: Run the reviewer on `fixtures/vuln-web`** with the agent and package loaded (command per notes), headless. Expected: `.security-review/findings.json` and `report.md` exist inside `fixtures/vuln-web`.
 - [ ] **Step 3: Check recall.** Compare `findings.json` against the seeded list in `test/e2e.md`. Expected: every seeded issue is found with the right file and line. Record any miss and tighten the prompt in `SKILL.md`, then rerun.
 - [ ] **Step 4: Check precision.** Run on `fixtures/clean`. Expected: zero findings, and `report.md` shows the narrative and "No findings reported". Any finding here is a false positive to address in the prompt.
-- [ ] **Step 5: Confirm read-only.** Verify no file outside `.go-security/` changed in either fixture (compare file hashes before and after). Expected: identical.
+- [ ] **Step 5: Confirm read-only.** Verify no file outside `.security-review/` changed in either fixture (compare file hashes before and after). Expected: identical.

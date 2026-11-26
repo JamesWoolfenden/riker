@@ -58,8 +58,8 @@ test("writeReport writes report.md next to findings.json", async () => {
   s.setNarrative("n");
   await s.writeJson();
   const p = await s.writeReport();
-  assert.equal(p, join(root, ".go-security", "report.md"));
-  await access(join(root, ".go-security", "findings.json"));
+  assert.equal(p, join(root, ".security-review", "report.md"));
+  await access(join(root, ".security-review", "findings.json"));
   assert.ok((await readFile(p, "utf8")).includes("Command injection"));
 });
 
