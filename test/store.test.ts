@@ -1,0 +1,44 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { FindingStore } from "../src/store.ts";
+import type { Finding } from "../src/schema.ts";
+
+const f = (over: Partial<Finding> = {}): Finding => ({
+  title: "t", severity: "high", confidence: "high", cwe: "CWE-78",
+  file: "main.go", line: 12, evidence: "e", trace: ["a"], fix: "x", ...over,
+});
+const tmp = () => mkdtemp(join(tmpdir(), "gsa-"));
+
+test("add dedupes on file+line+cwe", async () => {
+  const s = new FindingStore(await tmp());
+  assert.deepEqual(s.add(f()), { added: true });
+  assert.deepEqual(s.add(f({ title: "other wording" })), { added: false });
+  assert.equal(s.findings.length, 1);
+});
+
+test("same file and line with a different CWE is kept", async () => {
+  const s = new FindingStore(await tmp());
+  s.add(f());
+  assert.deepEqual(s.add(f({ cwe: "CWE-89" })), { added: true });
+  assert.equal(s.findings.length, 2);
+});
+
+test("writeJson creates .go-security/findings.json with findings and narrative", async () => {
+  const root = await tmp();
+  const s = new FindingStore(root);
+  s.add(f());
+  s.setNarrative("covered main.go");
+  const p = await s.writeJson();
+  assert.equal(p, join(root, ".go-security", "findings.json"));
+  const parsed = JSON.parse(await readFile(p, "utf8"));
+  assert.deepEqual(parsed, { findings: [f()], narrative: "covered main.go" });
+});
+
+test("writeJson with no findings writes an empty list", async () => {
+  const root = await tmp();
+  const p = await new FindingStore(root).writeJson();
+  assert.deepEqual(JSON.parse(await readFile(p, "utf8")), { findings: [], narrative: "" });
+});
