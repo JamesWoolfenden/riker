@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cp, mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { processDraft } from "../src/draft.ts";
@@ -68,4 +68,40 @@ test("a non-object entry in findings is rejected, not a crash", async () => {
   const r = await processDraft(root, p);
   assert.equal(r.accepted, 1);
   assert.equal(r.rejected.length, 2);
+});
+
+test("reruns reconcile against the last clean review and archive the old baseline", async () => {
+  const { root, p } = await setup({ findings: [good], narrative: "first" });
+  assert.equal((await processDraft(root, p)).rejected.length, 0);
+  const base = join(root, ".security-review", "baseline.json");
+  assert.ok(await readFile(base, "utf8"));
+
+  // Same code, same finding: carried over automatically as still-present.
+  await writeFile(p, JSON.stringify({ findings: [good], narrative: "second" }));
+  let r = await processDraft(root, p);
+  assert.equal(r.unreconciled.length, 0);
+  assert.equal(r.previous[0].status, "still-present");
+  assert.ok((await readdir(join(root, ".security-review", "history"))).length >= 1);
+
+  // Finding gone and not accounted for: flagged, baseline not replaced.
+  await writeFile(p, JSON.stringify({ findings: [], narrative: "third" }));
+  r = await processDraft(root, p);
+  assert.equal(r.unreconciled.length, 1);
+  assert.ok((await readFile(base, "utf8")).includes("first") || (await readFile(base, "utf8")).includes("second"));
+
+  // Declared fixed: accepted, shows in the report, becomes the new baseline.
+  await writeFile(p, JSON.stringify({ findings: [], narrative: "fourth", previous: [{ title: good.title, status: "fixed", note: "removed" }] }));
+  r = await processDraft(root, p);
+  assert.equal(r.unreconciled.length, 0);
+  assert.equal(r.previousErrors.length, 0);
+  assert.ok((await readFile(join(root, ".security-review", "report.md"), "utf8")).includes("[fixed] Command injection"));
+  assert.ok((await readFile(base, "utf8")).includes("fourth"));
+});
+
+test("marking a finding fixed while its evidence is still reported is an error", async () => {
+  const { root, p } = await setup({ findings: [good], narrative: "first" });
+  await processDraft(root, p);
+  await writeFile(p, JSON.stringify({ findings: [good], narrative: "x", previous: [{ title: good.title, status: "fixed" }] }));
+  const r = await processDraft(root, p);
+  assert.ok(r.previousErrors.some((e) => e.includes("marked fixed")));
 });

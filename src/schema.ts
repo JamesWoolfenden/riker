@@ -17,4 +17,21 @@ export interface Finding {
   evidence: string;
   trace: string[];
   fix: string;
+  /** second anchor: the doc, requirement or test the finding contradicts */
+  claim?: { file: string; line: number; evidence: string };
+}
+
+export const PREVIOUS_STATUSES = ["fixed", "still-present", "unverifiable"] as const;
+export type PreviousStatus = (typeof PREVIOUS_STATUSES)[number];
+
+/** What happened to a finding from the last accepted review. */
+export interface PreviousOutcome {
+  title: string;
+  file: string;
+  line: number;
+  cwe: string;
+  status: PreviousStatus;
+  note?: string;
+  /** true when the validator matched it to a current finding itself */
+  auto?: boolean;
 }

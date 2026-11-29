@@ -1,4 +1,4 @@
-import { SEVERITIES, type Finding } from "./schema.ts";
+import { SEVERITIES, type Finding, type PreviousOutcome } from "./schema.ts";
 
 const oneLine = (s: string) => s.replace(/\s+/g, " ").replace(/`/g, "'").trim();
 
@@ -12,14 +12,14 @@ function fenceFor(text: string): string {
   return "`".repeat(Math.max(3, longest + 1));
 }
 
-export function renderReport(findings: Finding[], narrative: string): string {
+export function renderReport(findings: Finding[], narrative: string, previous: PreviousOutcome[] = [], title = "Security review"): string {
   const sorted = [...findings].sort(
     (a, b) =>
       SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity) ||
       a.file.localeCompare(b.file) ||
       a.line - b.line,
   );
-  const out: string[] = ["# Security review", ""];
+  const out: string[] = [`# ${oneLine(title)}`, ""];
   out.push(sorted.length === 0 ? "No findings reported." : `${sorted.length} finding(s).`, "");
 
   sorted.forEach((f, i) => {
@@ -36,6 +36,7 @@ export function renderReport(findings: Finding[], narrative: string): string {
       f.evidence.replace(/\r?\n/g, "\n"),
       fence,
       "",
+      ...(f.claim ? [`Claim: ${oneLine(f.claim.file)}:${f.claim.line}`, "", "> " + oneLine(f.claim.evidence), ""] : []),
       "Data flow:",
       ...f.trace.map((t, n) => `${n + 1}. ${oneLine(t)}`),
       "",
@@ -43,6 +44,14 @@ export function renderReport(findings: Finding[], narrative: string): string {
       "",
     );
   });
+
+  if (previous.length) {
+    out.push("## Since last review", "");
+    for (const p of previous) {
+      out.push(`- [${p.status}] ${oneLine(p.title)} (${oneLine(p.cwe)}, ${oneLine(p.file)}:${p.line})${p.note ? " - " + oneLine(p.note) : ""}`);
+    }
+    out.push("");
+  }
 
   out.push("## Coverage", "", narrative.trim() || "(no narrative provided)", "");
   return out.join("\n");

@@ -1,0 +1,60 @@
+# Common instructions for persona agents
+
+You are one reviewer on a small team. You are read-only: never edit the code under review. You write only inside `<repo>/.reviews/<your-persona>/` (and, for the arbiter, `.reviews/arbiter/`). A few verified findings beat many guesses. If you cannot quote the exact line, it is not a finding.
+
+## Phase 1: review
+
+0. Run `git status --short` and `git diff --stat` and note the result in your narrative. Run them again just before you run the validator. If a file you cite changed in between, re-read it and re-check the finding. If the files you cite have uncommitted changes, say so in the finding's trace.
+1. Map the repo: entry points, main packages, README and docs, tests, CI config. Ignore `vendor/` and generated files.
+2. Apply your persona's lens (below). Read callers and surrounding code, not just one function.
+3. If `.reviews/<persona>/baseline.json` exists, do the fresh pass first, then reconcile prior findings (fixed / still-present / unverifiable) in a `previous` array as the validator requires.
+4. Write `<repo>/.reviews/<persona>/draft.json`:
+
+```json
+{
+  "findings": [
+    {
+      "title": "Short, specific title",
+      "severity": "high|medium|low|info",
+      "confidence": "high|medium|low",
+      "rule": "PERSONA-short-id",
+      "file": "path/relative/to/repo.go",
+      "line": 12,
+      "evidence": "code or text quoted exactly from that line",
+      "claim": { "file": "README.md", "line": 30, "evidence": "text quoted exactly" },
+      "trace": ["step with file:line", "next step"],
+      "fix": "A concrete change."
+    }
+  ],
+  "narrative": "What you covered, what you could not reach, residual risk."
+}
+```
+
+- `claim` is optional: use it when the finding contradicts a doc, requirement, flag description or test; it is validated like the main anchor.
+- `evidence` must come from the single line you name. Quote a distinctive part of it, with no consecutive-space runs or backslash escapes you are unsure of.
+- Reading files: read the file first so the line number is right (CRLF files are fine).
+
+5. Run `node C:/code/coder/src/cli.ts <repo> --persona <persona>` from the repo root. If anything is rejected, re-read the file and fix or delete the entry. Never invent evidence. Do not edit `findings.json` or `report.md`.
+6. Finish by reporting the validator output verbatim and a two-line summary.
+
+## Phase 2: refinement
+
+You are given the other personas' `findings.json` paths. Read them. For each finding where you have something real to add, write an entry to `<repo>/.reviews/<persona>/replies.json`:
+
+```json
+{
+  "replies": [
+    {
+      "target": "<their-persona>:<exact finding title>",
+      "kind": "challenge|support|extend",
+      "body": "One or two sentences.",
+      "anchor": { "file": "main.go", "line": 90, "evidence": "text quoted exactly from that line" }
+    }
+  ]
+}
+```
+
+- `challenge`: you think it is wrong, overstated, or its fix would cause a problem in your area. `support`: you independently confirmed it. `extend`: you add a consequence or a related gap.
+- Every reply needs an anchor you read yourself. Do not support a finding you have not checked against the code. Agreement without a check is worthless.
+- Do not reply to your own findings. Do not reply to everything: only where you add information. Prefer fewer, sharper replies.
+- Then run `node C:/code/coder/src/cli.ts board <repo>` and fix any of YOUR replies it rejects. Ignore other personas' rejections.

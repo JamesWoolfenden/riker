@@ -1,4 +1,6 @@
-import { readFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { PREVIOUS_STATUSES, type Finding, type PreviousOutcome } from "./schema.ts";
 import { validateFinding } from "./validate.ts";
 import { FindingStore } from "./store.ts";
 
@@ -6,12 +8,19 @@ export interface DraftResult {
   accepted: number;
   duplicates: number;
   rejected: { index: number; title: string; errors: string[] }[];
+  /** findings from the last accepted review that the draft did not account for */
+  unreconciled: { title: string; file: string; line: number }[];
+  /** statuses recorded for findings from the last accepted review */
+  previous: PreviousOutcome[];
+  /** problems with the draft's own "previous" entries */
+  previousErrors: string[];
   jsonPath: string;
   mdPath: string;
 }
 
 /** Validate a hand-written draft against the real code and write findings.json + report.md. */
-export async function processDraft(repoRoot: string, draftPath: string): Promise<DraftResult> {
+export async function processDraft(repoRoot: string, draftPath: string, opts: { outDir?: string; title?: string } = {}): Promise<DraftResult> {
+  const outDir = opts.outDir ?? join(repoRoot, ".security-review");
   let draft: unknown;
   try {
     draft = JSON.parse(await readFile(draftPath, "utf8"));
@@ -21,7 +30,7 @@ export async function processDraft(repoRoot: string, draftPath: string): Promise
   const list: unknown[] = Array.isArray(draft) ? draft : ((draft as { findings?: unknown[] })?.findings ?? []);
   const narrative = Array.isArray(draft) ? "" : String((draft as { narrative?: unknown })?.narrative ?? "");
 
-  const store = new FindingStore(repoRoot);
+  const store = new FindingStore(repoRoot, outDir, opts.title);
   store.setNarrative(narrative);
   const rejected: DraftResult["rejected"] = [];
   let duplicates = 0;
@@ -34,7 +43,67 @@ export async function processDraft(repoRoot: string, draftPath: string): Promise
       duplicates++;
     }
   }
+
+  // Reconcile against the last fully accepted review (baseline.json).
+  const baseline = await readBaseline(outDir);
+  const declared = Array.isArray((draft as { previous?: unknown })?.previous) ? ((draft as { previous: unknown[] }).previous) : [];
+  const { previous, unreconciled, errors: previousErrors } = reconcile(baseline, declared, store.findings);
+  store.setPrevious(previous);
+
   const jsonPath = await store.writeJson();
   const mdPath = await store.writeReport();
-  return { accepted: store.findings.length, duplicates, rejected, jsonPath, mdPath };
+
+  // A clean run becomes the new baseline; the old one is kept in history/.
+  if (rejected.length === 0 && unreconciled.length === 0 && previousErrors.length === 0) {
+    const dir = outDir;
+    const basePath = join(dir, "baseline.json");
+    if (baseline) {
+      await mkdir(join(dir, "history"), { recursive: true });
+      await copyFile(basePath, join(dir, "history", `baseline-${new Date().toISOString().replace(/[:.]/g, "-")}.json`));
+    }
+    await copyFile(jsonPath, basePath);
+  }
+  return { accepted: store.findings.length, duplicates, rejected, unreconciled, previous, previousErrors, jsonPath, mdPath };
+}
+
+async function readBaseline(outDir: string): Promise<Finding[] | undefined> {
+  try {
+    const j = JSON.parse(await readFile(join(outDir, "baseline.json"), "utf8"));
+    return Array.isArray(j?.findings) ? (j.findings as Finding[]) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const norm = (s: string) => s.replace(/s+/g, " ").trim();
+
+function reconcile(baseline: Finding[] | undefined, declared: unknown[], current: Finding[]) {
+  const previous: PreviousOutcome[] = [];
+  const unreconciled: DraftResult["unreconciled"] = [];
+  const errors: string[] = [];
+  if (!baseline) {
+    if (declared.length) errors.push("previous: draft lists previous findings but there is no .security-review/baseline.json");
+    return { previous, unreconciled, errors };
+  }
+  const byTitle = new Map<string, { status?: unknown; note?: unknown }>();
+  for (const x of declared) {
+    const o = (x ?? {}) as { title?: unknown; status?: unknown; note?: unknown };
+    if (typeof o.title !== "string") { errors.push("previous: each entry needs a title"); continue; }
+    if (!PREVIOUS_STATUSES.includes(o.status as never)) { errors.push(`previous "${o.title}": status must be one of ${PREVIOUS_STATUSES.join(", ")}`); continue; }
+    if (!baseline.some((b) => b.title === o.title)) errors.push(`previous "${o.title}": not in the last accepted review`);
+    byTitle.set(o.title, o);
+  }
+  for (const b of baseline) {
+    const stillThere = current.find((c) => c.file === b.file && c.cwe === b.cwe && norm(c.evidence) === norm(b.evidence));
+    const d = byTitle.get(b.title);
+    if (d) {
+      if (d.status === "fixed" && stillThere) errors.push(`previous "${b.title}": marked fixed but the same evidence is still reported at ${stillThere.file}:${stillThere.line}`);
+      previous.push({ title: b.title, file: b.file, line: b.line, cwe: b.cwe, status: d.status as PreviousOutcome["status"], ...(typeof d.note === "string" ? { note: d.note } : {}) });
+    } else if (stillThere) {
+      previous.push({ title: b.title, file: b.file, line: b.line, cwe: b.cwe, status: "still-present", note: `now at line ${stillThere.line}`, auto: true });
+    } else {
+      unreconciled.push({ title: b.title, file: b.file, line: b.line });
+    }
+  }
+  return { previous, unreconciled, errors };
 }

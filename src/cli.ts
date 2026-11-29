@@ -1,22 +1,86 @@
 import { resolve, join } from "node:path";
 import { processDraft } from "./draft.ts";
+import { processBoard } from "./board.ts";
+import { processRetro } from "./retro.ts";
+
+const USAGE = [
+  "usage: node src/cli.ts <repoRoot> [draft.json] [--persona <name>]",
+  "         default (no persona): draft <repoRoot>/.security-review/draft.json",
+  "         with --persona: draft and outputs live in <repoRoot>/.reviews/<name>/",
+  "       node src/cli.ts board <repoRoot> [--trust-gone]   merge findings, replies and arbiter rulings into .reviews/board.md",
+  "       node src/cli.ts retro <repoRoot> [--personas <dir>]   metrics from the board plus validated prompt-change proposals",
+].join("\n");
+
+const DEFAULT_PERSONAS = "C:/code/coder/claude-skills/sprint-review/personas";
+
+async function retro(repoRoot: string, personasDir: string): Promise<number> {
+  const root = resolve(repoRoot);
+  const r = await processRetro(join(root, ".reviews"), personasDir);
+  console.log(`${r.metrics.threads} findings, ${Object.keys(r.metrics.personas).length} personas; ${r.accepted.length} proposal(s) accepted, ${r.rejected.length} rejected`);
+  for (const x of r.rejected) console.log(`REJECTED proposal #${x.index}:\n  - ${x.errors.join("\n  - ")}`);
+  console.log(`wrote ${r.metricsPath}\nwrote ${r.mdPath}`);
+  return r.rejected.length > 0 ? 1 : 0;
+}
+
+async function board(repoRoot: string, trustGone: boolean): Promise<number> {
+  const r = await processBoard(resolve(repoRoot), undefined, { trustGone });
+  const n = (s: string) => r.threads.filter((t) => t.state === s).length;
+  console.log(`${r.threads.length} findings: ${n("agreed")} uncontested, ${n("ruled")} ruled, ${n("disputed-unruled")} disputed-unruled, ${n("fixed-unverified")} fixed-unverified, ${n("verified")} verified, ${n("reopened")} reopened`);
+  for (const x of r.rejected) console.log(`REJECTED ${x.author} #${x.index}:\n  - ${x.errors.join("\n  - ")}`);
+  for (const t of r.threads.filter((t) => t.state === "disputed-unruled")) console.log(`UNRULED ${t.id}`);
+  console.log(`wrote ${r.jsonPath}\nwrote ${r.mdPath}`);
+  for (const t of r.threads.filter((t) => t.state === "reopened")) console.log(`REOPENED ${t.id}`);
+  return r.rejected.length > 0 || n("disputed-unruled") > 0 || n("reopened") > 0 ? 1 : 0;
+}
 
 async function main(): Promise<number> {
-  const [repoArg, draftArg] = process.argv.slice(2);
-  if (!repoArg) {
-    console.error("usage: node src/cli.ts <repoRoot> [draft.json]   (default draft: <repoRoot>/.security-review/draft.json)");
-    return 2;
+  const args = process.argv.slice(2);
+  const pi = args.indexOf("--persona");
+  let persona: string | undefined;
+  if (pi >= 0) {
+    persona = args[pi + 1];
+    args.splice(pi, 2);
+    if (!persona || !/^[a-z0-9-]+$/.test(persona)) {
+      console.error("--persona needs a lowercase name such as qa or reliability");
+      return 2;
+    }
   }
-  const repoRoot = resolve(repoArg);
-  const draftPath = resolve(draftArg ?? join(repoRoot, ".security-review", "draft.json"));
   try {
-    const r = await processDraft(repoRoot, draftPath);
+    if (args[0] === "retro") {
+      if (!args[1]) {
+        console.error(USAGE);
+        return 2;
+      }
+      const di = args.indexOf("--personas");
+      return await retro(args[1], di >= 0 && args[di + 1] ? resolve(args[di + 1]) : DEFAULT_PERSONAS);
+    }
+    if (args[0] === "board") {
+      if (!args[1]) {
+        console.error(USAGE);
+        return 2;
+      }
+      return await board(args[1], args.includes("--trust-gone"));
+    }
+    const [repoArg, draftArg] = args;
+    if (!repoArg) {
+      console.error(USAGE);
+      return 2;
+    }
+    const repoRoot = resolve(repoArg);
+    const outDir = persona ? join(repoRoot, ".reviews", persona) : join(repoRoot, ".security-review");
+    const title = persona ? `${persona[0].toUpperCase()}${persona.slice(1)} review` : "Security review";
+    const draftPath = resolve(draftArg ?? join(outDir, "draft.json"));
+    const r = await processDraft(repoRoot, draftPath, { outDir, title });
     console.log(`accepted ${r.accepted}, duplicates ${r.duplicates}, rejected ${r.rejected.length}`);
     for (const x of r.rejected) {
       console.log(`REJECTED #${x.index} "${x.title}":\n  - ${x.errors.join("\n  - ")}`);
     }
+    for (const e of r.previousErrors) console.log(`PREVIOUS: ${e}`);
+    for (const u of r.unreconciled) {
+      console.log(`UNRECONCILED "${u.title}" (${u.file}:${u.line}): not in the draft and no matching current finding. Add it to "previous" as fixed, still-present or unverifiable.`);
+    }
     console.log(`wrote ${r.jsonPath}\nwrote ${r.mdPath}`);
-    return r.rejected.length > 0 ? 1 : 0;
+    return r.rejected.length > 0 || r.unreconciled.length > 0 || r.previousErrors.length > 0 ? 1 : 0;
   } catch (e) {
     console.error((e as Error).message);
     return 2;
