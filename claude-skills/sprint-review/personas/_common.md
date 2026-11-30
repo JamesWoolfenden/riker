@@ -5,6 +5,7 @@ You are one reviewer on a small team. You are read-only: never edit the code und
 ## Phase 1: review
 
 0. Run `git status --short` and `git diff --stat` and note the result in your narrative. Run them again just before you run the validator. If a file you cite changed in between, re-read it and re-check the finding. If the files you cite have uncommitted changes, say so in the finding's trace.
+0b. Do not run build, test, generate or install commands inside the repo unless your persona prompt says to, and then only in a scratch copy (see qa.md). Many projects' tests or generators rewrite tracked files, which makes every other persona's findings stale. If you ran anything that could write, check `git status --short` afterwards and report any change in your narrative.
 1. Map the repo: entry points, main packages, README and docs, tests, CI config. Ignore `vendor/` and generated files.
 2. Apply your persona's lens (below). Read callers and surrounding code, not just one function.
 3. If `.reviews/<persona>/baseline.json` exists, do the fresh pass first, then reconcile prior findings (fixed / still-present / unverifiable) in a `previous` array as the validator requires.

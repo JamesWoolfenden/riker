@@ -2,6 +2,8 @@ import { resolve, join } from "node:path";
 import { processDraft } from "./draft.ts";
 import { processBoard } from "./board.ts";
 import { processRetro } from "./retro.ts";
+import { checkTree, describeDiff, saveSnapshot } from "./tree.ts";
+import { processTasks } from "./tasks.ts";
 
 const USAGE = [
   "usage: node src/cli.ts <repoRoot> [draft.json] [--persona <name>]",
@@ -9,6 +11,9 @@ const USAGE = [
   "         with --persona: draft and outputs live in <repoRoot>/.reviews/<name>/",
   "       node src/cli.ts board <repoRoot> [--trust-gone]   merge findings, replies and arbiter rulings into .reviews/board.md",
   "       node src/cli.ts retro <repoRoot> [--personas <dir>]   metrics from the board plus validated prompt-change proposals",
+  "       node src/cli.ts snapshot <repoRoot>   record the working tree (HEAD and a hash of every dirty file) before Phase 1",
+  "       node src/cli.ts tree <repoRoot> [--files]   compare the tree with the snapshot; exit 1 if it changed (--files lists changed paths only)",
+  "       node src/cli.ts tasks <repoRoot>   validate the task flow (ba/tasks.json, arbiter/plan.json, developer/work.json, qa/acceptance.json) into .reviews/tasks.md",
 ].join("\n");
 
 const DEFAULT_PERSONAS = "C:/code/coder/claude-skills/sprint-review/personas";
@@ -22,7 +27,50 @@ async function retro(repoRoot: string, personasDir: string): Promise<number> {
   return r.rejected.length > 0 ? 1 : 0;
 }
 
+async function tasks(repoRoot: string): Promise<number> {
+  const r = await processTasks(resolve(repoRoot));
+  const n = (s: string) => r.tasks.filter((t) => t.state === s).length;
+  console.log(`${r.tasks.length} tasks: ${n("planned")} planned, ${n("accepted")} accepted, ${n("built")} built, ${n("partial")} partial, ${n("passed")} passed, ${n("failed")} failed, ${n("deferred")} deferred, ${n("escalated")} escalated`);
+  for (const x of r.rejected) console.log(`REJECTED ${x.author} #${x.index}:\n  - ${x.errors.join("\n  - ")}`);
+  for (const t of r.tasks.filter((t) => t.state === "failed")) console.log(`FAILED ${t.task.id}`);
+  console.log(`wrote ${r.jsonPath}\nwrote ${r.mdPath}`);
+  return r.rejected.length > 0 || n("failed") > 0 ? 1 : 0;
+}
+
+async function snapshot(repoRoot: string): Promise<number> {
+  const root = resolve(repoRoot);
+  const s = await saveSnapshot(root, join(root, ".reviews"));
+  console.log(`snapshot of ${s.head.slice(0, 8)} with ${Object.keys(s.files).length} modified or untracked file(s) saved to .reviews/snapshot.json`);
+  return 0;
+}
+
+async function tree(repoRoot: string, filesOnly: boolean): Promise<number> {
+  const root = resolve(repoRoot);
+  const d = await checkTree(root, join(root, ".reviews"));
+  if (!d) {
+    console.error("no snapshot: run `snapshot <repoRoot>` before Phase 1");
+    return 2;
+  }
+  if (filesOnly) {
+    for (const p of d.all) console.log(p);
+    return d.all.length > 0 || d.headChanged ? 1 : 0;
+  }
+  if (!d.headChanged && d.all.length === 0) {
+    console.log("tree unchanged since the snapshot");
+    return 0;
+  }
+  console.log("TREE CHANGED since the snapshot, so findings written before this may be stale:");
+  for (const l of describeDiff(d)) console.log(`  ${l}`);
+  return 1;
+}
+
 async function board(repoRoot: string, trustGone: boolean): Promise<number> {
+  const root0 = resolve(repoRoot);
+  const treeDiff = await checkTree(root0, join(root0, ".reviews")).catch(() => undefined);
+  if (treeDiff && (treeDiff.headChanged || treeDiff.all.length > 0)) {
+    console.log("WARNING: the tree changed since the snapshot, so findings may be stale:");
+    for (const l of describeDiff(treeDiff)) console.log(`  ${l}`);
+  }
   const r = await processBoard(resolve(repoRoot), undefined, { trustGone });
   const n = (s: string) => r.threads.filter((t) => t.state === s).length;
   console.log(`${r.threads.length} findings: ${n("agreed")} uncontested, ${n("ruled")} ruled, ${n("disputed-unruled")} disputed-unruled, ${n("fixed-unverified")} fixed-unverified, ${n("verified")} verified, ${n("reopened")} reopened`);
@@ -46,6 +94,20 @@ async function main(): Promise<number> {
     }
   }
   try {
+    if (args[0] === "tasks") {
+      if (!args[1]) {
+        console.error(USAGE);
+        return 2;
+      }
+      return await tasks(args[1]);
+    }
+    if (args[0] === "snapshot" || args[0] === "tree") {
+      if (!args[1]) {
+        console.error(USAGE);
+        return 2;
+      }
+      return args[0] === "snapshot" ? await snapshot(args[1]) : await tree(args[1], args.includes("--files"));
+    }
     if (args[0] === "retro") {
       if (!args[1]) {
         console.error(USAGE);

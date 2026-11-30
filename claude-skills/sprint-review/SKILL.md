@@ -13,11 +13,15 @@ You orchestrate. You do not review the code yourself and you never edit the code
 1. Confirm the repo root and which personas to run (default: `reliability`, `qa`, `ba`; the arbiter always runs last). Tell the user how many agents will start before spawning them.
 2. Persona prompts live in `C:/code/coder/claude-skills/sprint-review/personas/<name>.md`. Read the one you need and paste it into the agent prompt, with the repo path.
 
+3. Record the starting tree: `node C:/code/coder/src/cli.ts snapshot <repo>`. It saves HEAD and a hash of every modified or untracked file to `.reviews/snapshot.json` (review output is excluded). If the tree already has uncommitted changes, tell the user; reviewers will be judging that dirty state.
+
 ## Phases
 
 **1. Review (parallel).** Spawn one agent per persona in a single message, in the background. Prompt each with: its persona file, the repo root, and the Phase 1 instructions in `personas/_common.md` (read it and paste it too). Each agent writes `.reviews/<persona>/draft.json`, runs `node C:/code/coder/src/cli.ts <repo> --persona <persona>`, fixes rejections, and ends with the validator output. Wait for all of them.
 
 **2. Refinement (parallel, one round only).** Spawn one fresh agent per persona. Prompt: its persona file, the Phase 2 instructions in `personas/_common.md`, and the list of other personas' `findings.json` paths. Each writes `.reviews/<persona>/replies.json`. Then run `node C:/code/coder/src/cli.ts board <repo>` and read its output.
+
+**2b. Tree check (before every ruling).** Run `node C:/code/coder/src/cli.ts tree <repo>`. Exit 0 means the code is what the reviewers saw. Exit 1 lists what changed (a developer edit, a test run that rewrote files, another tab). If it changed, stop: tell the user which files, and ask whether to re-run the affected personas on the new code or continue knowing their findings may be stale. Never rule on a board built from code that has since changed without saying so. `board` prints the same warning.
 
 **3. Ruling.** Spawn the arbiter with `personas/arbiter.md` and the repo root. It reads `.reviews/board.md`, writes `.reviews/arbiter/rulings.json` and must rule on every `disputed-unruled` thread. Run `board` again. If rejected posts or unruled disputes remain, send the arbiter one correction; do not loop further.
 
@@ -31,6 +35,7 @@ Phases 1-4 never change code. If the user wants the accepted findings fixed, run
 6. **Develop (one at a time, foreground).** For each chosen thread spawn one agent with `personas/developer.md` plus the thread id and ruling. Run them sequentially, not in parallel: they edit the same working tree. When it returns, run the project's tests yourself and `git diff --stat`; do not rely on the agent's word. If the agent reports `fixed` but a grep of the new function shows no call site, treat it as unfixed.
 7. **Verify (a different persona).** Spawn the persona that raised the finding (fresh agent, its persona file, plus the thread id and `fixes.json` entry). It re-reads the CURRENT code, tries to defeat the fix, and writes a `verified` or `not-fixed` reply, with an anchor, to its own `.reviews/<persona>/replies.json`. The developer never verifies its own work.
 8. **Board.** Run `node C:/code/coder/src/cli.ts board <repo>`. A thread moves `ruled` to `fixed-unverified` to `verified`, or to `reopened` if verification fails (give a reopened thread back to the developer once; after that tell the user).
+   The fix phase changes the tree on purpose, so after each fix is verified run `snapshot <repo>` again; that way the next `tree` check reports only changes you did not expect (a test run rewriting files, say). Run the project's tests in a scratch copy of the tree, not in the repo, when the suite is known to write files.
 9. **Report** per fix: what changed, test results you ran yourself, the verifier's verdict. Do not commit or push; ask the user whether to commit when everything is `verified`.
 
 ## Retro (after a sprint, when the user asks)
