@@ -1,0 +1,64 @@
+# riker
+
+A crew of AI personas that review, plan, build and verify code, with one rule: **nothing counts until it is checked against the real files.** Every finding, reply, ruling, fix and test result has to quote code that actually exists on the line it names. A small validator enforces that, so agents cannot agree with each other without looking.
+
+It runs inside [Claude Code](https://claude.com/claude-code) as skills. Each persona is an agent with its own lens (reliability, QA, business analyst, developer, arbiter) and writes JSON into a `.reviews/` folder in the repo under review. The validator merges it into a board you can read.
+
+## What it does
+
+| Skill | Use it for |
+|---|---|
+| `/go-security`, `/js-security`, `/python-security` | One security review of an existing codebase. Findings are checked against the code and written to `.security-review/`. |
+| `/sprint-review` | A team review: reliability, QA and business-analyst personas review in parallel, cross-examine each other's findings, and an arbiter rules on disputes. Optional fix phase and retro. |
+| `/sprint-task` | New work: a planner writes testable acceptance criteria, an arbiter accepts or defers, a developer builds test-first, QA checks each criterion by running the real thing, reliability and security review only the diff. |
+| `/security-fix` | Walk through security findings one at a time and fix the ones you accept. |
+
+You start these yourself: they are marked so a model cannot launch them on its own. They tell you how many agents will start before spawning them, and nothing is committed or pushed without your say-so.
+
+## The sprint, in order
+
+1. **Snapshot** the working tree so later changes can be detected.
+2. **Review** (parallel, read-only): each persona writes `.reviews/<persona>/draft.json`.
+3. **Refinement** (one round): each persona reads the others' findings and replies with `challenge`, `support` or `extend`, each with a quoted anchor.
+4. **Tree check**, then **ruling**: the arbiter accepts, rejects, defers or escalates each disputed or high-severity thread.
+5. **Fix phase** (optional, you approve each fix): a developer fixes one accepted finding with a regression test; the persona that raised it tries to defeat the fix.
+6. **Retro** (optional): per-persona metrics and validated proposals for changing the persona prompts. You approve each change.
+
+## The validator
+
+Node 24 or later (it runs TypeScript directly). No dependencies.
+
+```
+node src/cli.ts <repo> [draft.json] [--persona <name>]   validate one persona's findings
+node src/cli.ts board <repo> [--trust-gone]              merge findings, replies, rulings and fixes into .reviews/board.md
+node src/cli.ts snapshot <repo>                          record the working tree before Phase 1
+node src/cli.ts tree <repo> [--files]                    exit 1 if the tree changed since the snapshot
+node src/cli.ts retro <repo> [--personas <dir>]          metrics and validated prompt-change proposals
+node src/cli.ts tasks <repo>                             validate the task flow into .reviews/tasks.md
+npm test
+```
+
+What it checks:
+
+- **Evidence:** a finding must quote its line exactly (whitespace-insensitive) and give a source-to-sink trace.
+- **Drift:** board posts survive line numbers shifting after a fix. Evidence deleted by a fix is accepted only for posts that were already accepted earlier (an append-only ledger in `.reviews/accepted.json`).
+- **Baselines:** a clean run is saved as `baseline.json`. The next run must account for every earlier finding as `fixed`, `still-present` or `unverifiable`.
+- **Roles:** only arbiter-accepted findings can be fixed; the developer cannot verify its own fix; QA cannot pass a criterion without evidence; a task with open questions cannot be accepted.
+
+## Install
+
+```
+git clone https://github.com/JamesWoolfenden/riker
+```
+
+Link each folder in `claude-skills/` into `~/.claude/skills/` (on Windows use a junction: `New-Item -ItemType Junction -Path "$HOME\.claude\skills\sprint-review" -Target "<clone>\claude-skills\sprint-review"`).
+
+**Known limitation:** the skills call the validator at `C:/code/coder/src/cli.ts`, so for now the clone has to live at `C:\code\coder`. Making that path configurable is on the list.
+
+`skills/` and `src/extension.ts` hold an older variant for the pi coding agent (`@earendil-works/pi-coding-agent` on npm), which uses `report_finding` tools instead of a draft file. See `docs/pi-notes.md`.
+
+## Limits
+
+- It reads and reasons about code; it only runs things where a persona says so (QA acceptance, the developer's tests), and then in a scratch copy of the tree, because test suites and generators can rewrite tracked files.
+- Findings are only as good as the personas' prompts. The retro exists to improve them with evidence, not to rewrite them freely.
+- One sprint reviews one repo at a time. Findings go stale when the code changes under them, which is why the tree check exists.
