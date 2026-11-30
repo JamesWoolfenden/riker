@@ -2,14 +2,14 @@
 
 A crew of AI personas that review, plan, build and verify code, with one rule: **nothing counts until it is checked against the real files.** Every finding, reply, ruling, fix and test result has to quote code that actually exists on the line it names. A small validator enforces that, so agents cannot agree with each other without looking.
 
-It runs inside [Claude Code](https://claude.com/claude-code) as skills. Each persona is an agent with its own lens (reliability, QA, business analyst, developer, arbiter) and writes JSON into a `.reviews/` folder in the repo under review. The validator merges it into a board you can read.
+It runs inside [Claude Code](https://claude.com/claude-code) as skills. Each persona is an agent with its own lens (reliability, QA, business analyst, security, developer, arbiter) and writes JSON into a `.reviews/` folder in the repo under review. The validator merges it into a board you can read.
 
 ## What it does
 
 | Skill | Use it for |
 |---|---|
 | `/go-security`, `/js-security`, `/python-security` | One security review of an existing codebase. Findings are checked against the code and written to `.security-review/`. |
-| `/sprint-review` | A team review: reliability, QA and business-analyst personas review in parallel, cross-examine each other's findings, and an arbiter rules on disputes. Optional fix phase and retro. |
+| `/sprint-review` | A team review: reliability, QA, business-analyst and (optionally) security personas review in parallel, cross-examine each other's findings, and an arbiter rules on disputes. Optional fix phase and retro. |
 | `/sprint-task` | New work: a planner writes testable acceptance criteria, an arbiter accepts or defers, a developer builds test-first, QA checks each criterion by running the real thing, reliability and security review only the diff. |
 | `/security-fix` | Walk through security findings one at a time and fix the ones you accept. |
 

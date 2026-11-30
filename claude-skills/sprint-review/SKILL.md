@@ -1,6 +1,6 @@
 ---
 name: sprint-review
-description: Run a simulated sprint review of the current repo with several persona agents (reliability, QA, business analyst) working in parallel, cross-examining each other's findings on a shared board, and an arbiter ruling on disputes. Review phases are read-only; an optional fix phase has a developer agent implement accepted findings one at a time, verified by the persona that raised them, with the user approving each. Use when asked for a multi-persona, sprint or team-style review.
+description: Run a simulated sprint review of the current repo with several persona agents (reliability, QA, business analyst, optionally security) working in parallel, cross-examining each other's findings on a shared board, and an arbiter ruling on disputes. Review phases are read-only; an optional fix phase has a developer agent implement accepted findings one at a time, verified by the persona that raised them, with the user approving each. Use when asked for a multi-persona, sprint or team-style review.
 disable-model-invocation: true
 ---
 
@@ -10,7 +10,7 @@ You orchestrate. You do not review the code yourself and you never edit the code
 
 ## Setup
 
-1. Confirm the repo root and which personas to run (default: `reliability`, `qa`, `ba`; the arbiter always runs last). Tell the user how many agents will start before spawning them.
+1. Confirm the repo root and which personas to run (default: `reliability`, `qa`, `ba`; add `security` when the repo handles untrusted input such as network calls, files or archives, parsing, auth, secrets or CLI arguments, which is most repos, so suggest it and let the user drop it; the arbiter always runs last). Tell the user how many agents will start before spawning them.
 2. Persona prompts live in `C:/code/coder/claude-skills/sprint-review/personas/<name>.md`. Read the one you need and paste it into the agent prompt, with the repo path.
 
 3. Record the starting tree: `node C:/code/coder/src/cli.ts snapshot <repo>`. It saves HEAD and a hash of every modified or untracked file to `.reviews/snapshot.json` (review output is excluded). If the tree already has uncommitted changes, tell the user; reviewers will be judging that dirty state.
