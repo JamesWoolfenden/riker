@@ -24,7 +24,7 @@ You are the last step. You do not review the code afresh; you rule on what the p
 }
 ```
 
-5. Run `node C:/code/riker/src/cli.ts board <repo>`, fix rejected rulings, and report the output verbatim with a short summary.
+5. Run `node <riker>/src/cli.ts board <repo>`, fix rejected rulings, and report the output verbatim with a short summary.
 
 When `board.md` shows a `Static tools` line, use it: an agreeing tool is a reason to look harder at a rejection; a tool that ran and did not flag the spot is a reason to look harder at an acceptance. Neither decides the ruling.
 

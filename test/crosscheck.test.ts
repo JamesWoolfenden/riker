@@ -1,15 +1,20 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { cp, mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { existsSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
-import { parsers, hitsNear, saveCrosscheck, toolsCovering } from "../src/crosscheck.ts";
+import { cleanupTmp, fakeBin, fakeSkip, mkdtemp } from "./helpers/fakes.ts";
+import { parsers, hitsNear, runTools, saveCrosscheck, toolsCovering } from "../src/crosscheck.ts";
 import { processDraft } from "../src/draft.ts";
 import { processBoard } from "../src/board.ts";
 
 // A root that is absolute on every platform (tmpdir is a drive path on Windows, /tmp-like on POSIX).
 const root = resolve(tmpdir(), "repo");
+
+// Every temp dir made through the helper's mkdtemp is removed when this file finishes (never fails the run).
+after(cleanupTmp);
 
 test("parsers normalise semgrep, gosec and bandit output to repo-relative hits", () => {
   const s = parsers.semgrep(root, JSON.stringify({ results: [{ check_id: "r1", path: "main.go", start: { line: 12 }, extra: { message: "m" } }] }));
@@ -275,4 +280,87 @@ test("runTools with no tools on PATH spawns nothing but still stamps head and at
   assert.equal(r.head, git(dir, "rev-parse", "HEAD"));
   assert.match(String(r.at), /^\d{4}-\d\d-\d\dT/);
   assert.deepEqual(r.ran, {});
+});
+
+// ---- fake analysers -------------------------------------------------------------------------------------------
+// The fake analyser kit (launcher, scripts, csc lookup, skip reason) lives in test/helpers/fakes.ts.
+/** A bin dir with fake analysers named `tools` (outside any repo), a repo dir, and the env that makes runTools use them. */
+async function fakeSetup(tools: string[], modes: Record<string, string> = {}) {
+  const bin = await fakeBin(tools);
+  const repo = await mkdtemp(join(tmpdir(), "cc-fakerepo-"));
+  const log = join(await mkdtemp(join(tmpdir(), "cc-fakelog-")), "calls.jsonl");
+  const env = { PATH: bin, Path: bin, FAKE_NODE: process.execPath, FAKE_REPO: repo, FAKE_LOG: log, FAKE_MODES: JSON.stringify(modes) };
+  const calls = async () => (await readFile(log, "utf8").catch(() => "")).split("\n").filter(Boolean).map((l) => JSON.parse(l) as { tool: string; cwd: string });
+  return { bin, repo, env, calls };
+}
+const same = (a: string, b: string) => realpathSync(a).toLowerCase() === realpathSync(b).toLowerCase();
+
+test("runTools runs semgrep, gosec and bandit, normalises hits to repo-relative forward-slash paths and counts per tool", { skip: fakeSkip }, async () => {
+  const { repo, env, calls } = await fakeSetup(["semgrep", "gosec", "bandit"]);
+  const r = runTools(repo, { env, timeoutMs: 30000 });
+  assert.deepEqual(r.ran, { semgrep: 2, gosec: 2, bandit: 2 });
+  assert.deepEqual(r.skipped, {});
+  assert.equal(r.hits.length, 6);
+  assert.deepEqual(r.hits.filter((h) => h.tool === "semgrep"), [
+    { tool: "semgrep", rule: "s.r1", file: "src/a.js", line: 3, message: "m1" },
+    { tool: "semgrep", rule: "s.r2", file: "sub/b.js", line: 9, message: "m2" },
+  ]);
+  assert.deepEqual(r.hits.filter((h) => h.tool === "gosec").map((h) => [h.rule, h.file, h.line]), [["G204", "src/a.go", 7], ["G101", "src/b.go", 2]]);
+  assert.deepEqual(r.hits.filter((h) => h.tool === "bandit").map((h) => [h.rule, h.file, h.line]), [["B602", "src/a.py", 4], ["B101", "src/b.py", 8]]);
+  assert.ok(r.hits.every((h) => !h.file.includes("\\") && !h.file.startsWith("/") && !/^[a-z]:/i.test(h.file)), JSON.stringify(r.hits));
+  assert.equal(r.head, null);
+  assert.match(String(r.at), /^\d{4}-\d\d-\d\dT/);
+  // cwd: gosec runs in the repo (it needs ./...), semgrep and bandit from the temp dir, never the repo
+  const c = await calls();
+  assert.deepEqual(c.map((x) => x.tool).sort(), ["bandit", "gosec", "semgrep"]);
+  for (const x of c) {
+    if (x.tool === "gosec") assert.ok(same(x.cwd, repo), `gosec cwd ${x.cwd}`);
+    else {
+      assert.ok(same(x.cwd, tmpdir()), `${x.tool} cwd ${x.cwd}`);
+      assert.ok(!same(x.cwd, repo));
+    }
+  }
+});
+
+test("runTools ignores a non-zero exit status when the tool printed valid JSON", { skip: fakeSkip }, async () => {
+  const { repo, env } = await fakeSetup(["semgrep", "gosec", "bandit"], { semgrep: "exit1", gosec: "exit1", bandit: "exit1" });
+  const r = runTools(repo, { env, timeoutMs: 30000 });
+  assert.deepEqual(r.ran, { semgrep: 2, gosec: 2, bandit: 2 });
+  assert.deepEqual(r.skipped, {});
+  assert.equal(r.hits.length, 6);
+});
+
+test("runTools records a parse failure per tool and still runs the others", { skip: fakeSkip }, async () => {
+  const { repo, env } = await fakeSetup(["semgrep", "gosec", "bandit"], { semgrep: "garbage", gosec: "wrong" });
+  const r = runTools(repo, { env, timeoutMs: 30000 });
+  assert.deepEqual(r.ran, { bandit: 2 });
+  assert.deepEqual(Object.keys(r.skipped).sort(), ["gosec", "semgrep"]);
+  assert.equal(r.skipped.semgrep, "could not parse output (exit 3): not json at all");
+  assert.match(r.skipped.gosec, /^could not parse output \(exit 0\): /);
+  assert.ok(r.skipped.gosec.includes('{"Issues":5}'), r.skipped.gosec);
+  assert.deepEqual(r.hits.map((h) => h.tool), ["bandit", "bandit"]);
+  // the other wrong shapes are rejected too, whichever tool prints them
+  const s2 = await fakeSetup(["semgrep", "bandit"], { semgrep: "wrong", bandit: "wrong" });
+  const r2 = runTools(s2.repo, { env: s2.env, timeoutMs: 30000 });
+  assert.deepEqual(r2.ran, {});
+  assert.match(r2.skipped.semgrep, /^could not parse output \(exit 0\): \{"results":5\}/);
+  assert.match(r2.skipped.bandit, /^could not parse output \(exit 0\): \{"results":5\}/);
+  assert.equal(r2.skipped.gosec, "not installed");
+});
+
+test("runTools marks only the tools missing from PATH as not installed", { skip: fakeSkip }, async () => {
+  const { repo, env } = await fakeSetup(["gosec"]);
+  const r = runTools(repo, { env, timeoutMs: 30000 });
+  assert.deepEqual(r.ran, { gosec: 2 });
+  assert.deepEqual(r.skipped, { semgrep: "not installed", bandit: "not installed" });
+});
+
+test("runTools records a timeout or an unspawnable binary with its own reason and continues", { skip: fakeSkip }, async () => {
+  const { repo, env, bin } = await fakeSetup(["semgrep", "gosec", "bandit"], { semgrep: "hang" });
+  // bandit.exe that is not an executable at all: spawn fails with a non-ENOENT error
+  await writeFile(join(bin, "bandit.exe"), "this is not an executable");
+  const r = runTools(repo, { env, timeoutMs: 700 });
+  assert.deepEqual(r.ran, { gosec: 2 });
+  assert.match(r.skipped.semgrep, /ETIMEDOUT/);
+  assert.ok(r.skipped.bandit && r.skipped.bandit !== "not installed" && !r.skipped.bandit.startsWith("could not parse"), r.skipped.bandit);
 });

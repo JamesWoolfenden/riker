@@ -1,6 +1,6 @@
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { resolveAnchor, escapesRoot } from "./validate.ts";
+import { resolveAnchor, escapesRoot, realContainment } from "./validate.ts";
 import { SEVERITIES, CONFIDENCES, type Finding } from "./schema.ts";
 import { hitsNear, crosscheckPath, toolsCovering, currentHead, type ToolHit } from "./crosscheck.ts";
 
@@ -280,7 +280,7 @@ export async function processBoard(
           // same whether or not the target exists, so an untrusted agent cannot probe the disk.
           const abs = resolve(root, m[1]);
           const rel = relative(root, abs);
-          if (rel === "" || escapesRoot(rel)) { outside = true; continue; }
+          if (rel === "" || escapesRoot(rel) || (await realContainment(root, abs)) === "outside") { outside = true; continue; }
           const lines = await readFile(abs, "utf8").then((s) => s.split(/\r?\n/).length, () => 0);
           if (lines === 0) errors.push(`counter: ${m[1]} does not exist`);
           else if (Number(m[2]) < 1 || Number(m[2]) > lines) errors.push(`counter: ${m[1]}:${m[2]} is outside the file (${lines} lines)`);
@@ -386,6 +386,7 @@ export function renderBoard(threads: Thread[]): string {
       const where = t.fix.anchor ? ` - ${one(t.fix.anchor.file)}:${t.fix.anchor.line}` : "";
       const test = t.fix.test ? ` (test ${one(t.fix.test.file)}:${t.fix.test.line})` : "";
       out.push("", `**Fix (${t.fix.status}):** ${one(t.fix.summary)}${where}${test}`);
+      if (t.fix.testCommand) out.push(`  - test command: ${one(t.fix.testCommand)}`);
     }
     if (t.ruling) out.push("", `**Ruling: ${t.ruling.ruling}** - ${one(t.ruling.reason)}`);
     out.push("");

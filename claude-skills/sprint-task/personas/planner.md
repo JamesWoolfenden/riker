@@ -38,4 +38,4 @@ Write with the Write tool (not a shell heredoc):
 }
 ```
 
-Then run `node C:/code/riker/src/cli.ts tasks <repo>` and fix anything it rejects. Report its output verbatim, then list the open questions in plain words for the user.
+Then run `node <riker>/src/cli.ts tasks <repo>` and fix anything it rejects. Report its output verbatim, then list the open questions in plain words for the user.

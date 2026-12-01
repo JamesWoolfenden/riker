@@ -82,10 +82,12 @@ Field rules (the validator enforces them):
 
 ## Validating
 
+Resolve `<riker>` once: it is the riker clone root. If the environment variable `RIKER_HOME` is set, use it. Otherwise this skill directory is a link into `<riker>/claude-skills/<name>`: resolve its real path (for example with Node: `node -p "require('fs').realpathSync(process.argv[1]).split(require('path').sep).join('/')" "<this skill's base directory>"`, which prints a forward-slash path) and go up two levels. Use the forward-slash form everywhere (for example D:/src/riker), never the backslash form. Check that `<riker>/src/cli.ts` exists, and use that absolute path in the command below.
+
 When you have finished, run the validator from the repo root:
 
 ```
-node C:/code/riker/src/cli.ts .
+node <riker>/src/cli.ts .
 ```
 
 (Needs Node 24+.) It checks every finding against the real files, writes `.security-review/findings.json` and `.security-review/report.md` from the accepted ones, and prints each rejected finding with the reason. Exit code 0 means all accepted and every baseline finding accounted for, 1 means some were rejected or some baseline findings are `UNRECONCILED` (add them to `previous`), 2 means the draft could not be read.

@@ -46,7 +46,7 @@ What it checks:
 - **Baselines:** a clean run is saved as `baseline.json`. The next run must account for every earlier finding as `fixed`, `still-present` or `unverifiable`.
 - **Roles:** only arbiter-accepted findings can be fixed; the developer cannot verify its own fix; QA cannot pass a criterion without evidence; a task with open questions cannot be accepted.
 - **Cross-check:** `crosscheck` runs semgrep, gosec and bandit when installed and `board` shows beside each finding whether a tool flagged the same spot (within 3 lines). It is an independent signal for the arbiter, never a veto. Run it as `node src/cli.ts crosscheck <repoRoot> [--semgrep-config <cfg>]`; `<cfg>` is passed to semgrep as `--config` and defaults to `auto`. The default `auto` config fetches rules over the network and may send usage metrics, so for offline or sensitive use pass a local config (a rules file or directory, for example `--semgrep-config ./semgrep-rules`).
-- **Adversarial rigour:** a `challenge` must carry a counter-trace of real `file:line` references; a finding no other persona examined is `uncorroborated`, not agreed, and the arbiter rules on those at medium severity and above; a `fixed` entry needs a `testCommand`, which the orchestrator re-runs against the pre-fix code to confirm the test fails without the fix.
+- **Adversarial rigour:** a `challenge` must carry a counter-trace of real `file:line` references; a finding no other persona examined is `uncorroborated`, not agreed, and the arbiter rules on those at medium severity and above; a `fixed` entry needs a `testCommand`, which the orchestrator re-runs against the pre-fix code to confirm the test fails without the fix. That pre-fix re-run is performed by the orchestrator (step 6 of the fix phase in the `sprint-review` SKILL.md), not by the validator: the validator only requires the command to be present.
 
 ## Install
 
@@ -56,7 +56,7 @@ git clone https://github.com/JamesWoolfenden/riker
 
 Link each folder in `claude-skills/` into `~/.claude/skills/` (on Windows use a junction: `New-Item -ItemType Junction -Path "$HOME\.claude\skills\sprint-review" -Target "<clone>\claude-skills\sprint-review"`).
 
-**Known limitation:** the skills call the validator at `C:/code/riker/src/cli.ts`, so for now the clone has to live at `C:\code\riker`. The default `--personas` directory of `retro` is pinned to the same path. Making that path configurable is on the list.
+**Clone location:** the clone can live anywhere. The skills refer to it as `<riker>`, and the orchestrating skill resolves that once at the start: the environment variable `RIKER_HOME` if it is set, otherwise the real path of the linked skill folder, two levels up. So linking the skills as above is all the setup needed; set `RIKER_HOME` only if you copied the skills instead of linking them. The validator is `<riker>/src/cli.ts`, and the default `--personas` directory of `retro` is found relative to that file, so it works from any location (pass `--personas <dir>` to override it). `RIKER_HOME` is read by the orchestrating skill (the agent), not by the CLI: the validator and the `retro` default personas directory always come from the location of the `cli.ts` being run.
 
 `skills/` and `src/extension.ts` hold an older variant for the pi coding agent (`@earendil-works/pi-coding-agent` on npm), which uses `report_finding` tools instead of a draft file. See `docs/pi-notes.md`.
 

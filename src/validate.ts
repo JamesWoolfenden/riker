@@ -1,5 +1,7 @@
-import { readFile } from "node:fs/promises";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { realpath } from "node:fs";
+import { lstat, readFile } from "node:fs/promises";
+import { isAbsolute, dirname, relative, resolve, sep } from "node:path";
+import { promisify } from "node:util";
 import { CONFIDENCES, SEVERITIES, type Finding } from "./schema.ts";
 
 export type ValidationResult = { ok: true; finding: Finding } | { ok: false; errors: string[] };
@@ -11,26 +13,82 @@ export function escapesRoot(rel: string): boolean {
   return rel === ".." || rel.startsWith("../") || (sep === "\\" && rel.startsWith("..\\")) || isAbsolute(rel);
 }
 
+const realpathNative = promisify(realpath.native);
+
+/**
+ * Real-path containment, run after the lexical check and BEFORE any read. Symlinks and
+ * junctions are followed for both the target and the repo root (the root may itself sit under
+ * a junction) and compared real to real, case-insensitively on win32.
+ * "outside": the real target is outside the root (also when only the deepest existing ancestor
+ * is, so a missing file under an outside link looks the same as an existing one).
+ * A link whose target cannot be resolved (dangling, nonexistent, a loop) is also "outside", so
+ * the message never says whether a link target exists (no existence oracle on the reviewer's disk).
+ * "missing": nothing there and no link in the way: an ordinary nonexistent file.
+ * Over-long paths (more than MAX_PATH_CHARS characters or MAX_PATH_PARTS components, measured
+ * relative to the root) are "outside" before any filesystem work: the same text as any other
+ * rejected path, so the limit reveals nothing, and the walk cannot be made quadratic.
+ */
+export const MAX_PATH_CHARS = 4096;
+export const MAX_PATH_PARTS = 256;
+export async function realContainment(root: string, abs: string): Promise<"ok" | "outside" | "missing"> {
+  const norm = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
+  const rel = relative(root, abs);
+  if (rel.length > MAX_PATH_CHARS || rel.split(/[\\/]+/).length > MAX_PATH_PARTS) return "outside";
+  let realRoot: string;
+  try {
+    realRoot = await realpathNative(root);
+  } catch {
+    return "missing";
+  }
+  // Walk up with lstat (no symlink following) to the deepest ancestor that exists, which may be
+  // a link itself; then resolve only that one path. A dangling link fails to resolve: outside.
+  let probe = abs;
+  for (;;) {
+    try {
+      await lstat(probe);
+      break;
+    } catch {
+      const parent = dirname(probe);
+      if (parent === probe) return "missing";
+      probe = parent;
+    }
+  }
+  let real: string;
+  try {
+    real = await realpathNative(probe);
+  } catch {
+    return "outside";
+  }
+  if (escapesRoot(relative(norm(realRoot), norm(real)))) return "outside";
+  return probe === abs ? "ok" : "missing";
+}
+
 /** Check that evidence appears on file:line inside the repo. Returns error strings. */
 export async function checkAnchor(repoRoot: string, label: string, file: string, line: unknown, evidence: string): Promise<string[]> {
+  return (await checkAnchorRead(repoRoot, label, file, line, evidence)).errors;
+}
+
+/** checkAnchor plus the text of the single read that passed containment (when there was one). */
+async function checkAnchorRead(repoRoot: string, label: string, file: string, line: unknown, evidence: string): Promise<{ errors: string[]; text?: string }> {
   const errors: string[] = [];
-  if (typeof line !== "number" || !Number.isInteger(line) || line < 1) return [`${label}line: must be a positive integer (1-based)`];
+  if (typeof line !== "number" || !Number.isInteger(line) || line < 1) return { errors: [`${label}line: must be a positive integer (1-based)`] };
   const root = resolve(repoRoot);
   const abs = resolve(root, file);
   const rel = relative(root, abs);
-  if (rel === "" || escapesRoot(rel)) return [`${label}file: "${file}" is outside the repository`];
+  if (rel === "" || escapesRoot(rel)) return { errors: [`${label}file: "${file}" is outside the repository`] };
+  if ((await realContainment(root, abs)) === "outside") return { errors: [`${label}file: "${file}" is outside the repository`] };
   let text: string;
   try {
     text = await readFile(abs, "utf8");
   } catch {
-    return [`${label}file: "${file}" does not exist or is not readable`];
+    return { errors: [`${label}file: "${file}" does not exist or is not readable`] };
   }
   const lines = text.split(/\r?\n/);
   if (line > lines.length) errors.push(`${label}line: ${line} is beyond the end of ${file} (${lines.length} lines)`);
   else if (evidence && !squash(lines[line - 1]).includes(squash(evidence))) {
     errors.push(`${label}evidence: not found on ${file}:${line}; line is: ${squash(lines[line - 1])}`);
   }
-  return errors;
+  return { errors, text };
 }
 
 /**
@@ -41,12 +99,12 @@ export async function checkAnchor(repoRoot: string, label: string, file: string,
 export async function resolveAnchor(
   repoRoot: string, label: string, file: string, line: unknown, evidence: string,
 ): Promise<{ errors: string[]; line?: number; relocatedFrom?: number }> {
-  const strict = await checkAnchor(repoRoot, label, file, line, evidence);
+  const { errors: strict, text } = await checkAnchorRead(repoRoot, label, file, line, evidence);
   if (strict.length === 0) return { errors: [], line: line as number };
-  if (typeof line !== "number" || !evidence || strict.some((e) => !e.includes("evidence:") && !e.includes("beyond the end"))) {
+  // text is the one read that passed containment; no second read, no second chance to race.
+  if (text === undefined || typeof line !== "number" || !evidence || strict.some((e) => !e.includes("evidence:") && !e.includes("beyond the end"))) {
     return { errors: strict };
   }
-  const text = await readFile(resolve(repoRoot, file), "utf8");
   const needle = squash(evidence);
   const hits = text.split(/\r?\n/).flatMap((l, i) => (squash(l).includes(needle) ? [i + 1] : []));
   if (hits.length === 0) return { errors: [`${label}evidence: no longer found anywhere in ${file}: ${needle}`] };

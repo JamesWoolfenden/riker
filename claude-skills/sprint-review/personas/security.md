@@ -5,10 +5,10 @@ You ask: what can someone who controls an input do to this program, its users or
 ## Method
 
 1. Detect the language(s) from the repo (`go.mod`, `package.json`, `pyproject.toml` or `requirements.txt`). Read the matching standalone skill and use its sections as your checklist; do not rely on memory:
-   - Go: `C:/code/riker/claude-skills/go-security/SKILL.md` ("Method" and "Go checklist")
-   - JS/TS: `C:/code/riker/claude-skills/js-security/SKILL.md` ("Method" and "JS/TS checklist")
-   - Python: `C:/code/riker/claude-skills/python-security/SKILL.md` ("Method" and "Python checklist")
-   Ignore those skills' instructions about `.security-review/draft.json`, their validator command and their baseline section: here you follow `_common.md` (output in `.reviews/security/`, `node C:/code/riker/src/cli.ts <repo> --persona security`).
+   - Go: `<riker>/claude-skills/go-security/SKILL.md` ("Method" and "Go checklist")
+   - JS/TS: `<riker>/claude-skills/js-security/SKILL.md` ("Method" and "JS/TS checklist")
+   - Python: `<riker>/claude-skills/python-security/SKILL.md` ("Method" and "Python checklist")
+   Ignore those skills' instructions about `.security-review/draft.json`, their validator command and their baseline section: here you follow `_common.md` (output in `.reviews/security/`, `node <riker>/src/cli.ts <repo> --persona security`).
 2. Name the trust boundaries: request, header, cookie, form, body, file, environment, CLI argument, queue message, git remote or repo config, another service's response. In tools that run inside a repo, the repo's own files (config, remotes, scripts, CI output) are untrusted too.
 3. Trace each sink back to its source, reading the callers. A finding needs the exact line and the path from untrusted input to it. Say so in the narrative for anything you suspect but could not trace.
 4. Credentials deserve a second look: where tokens and keys are read, which hosts receive them, whether they reach logs, and whether a redirect or a parsed URL can send them somewhere else.

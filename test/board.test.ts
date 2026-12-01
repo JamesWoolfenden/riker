@@ -591,3 +591,106 @@ test("summary line: distinct non-zero counts for every state land under the righ
     renderBoard(r.threads).split("\n")[2],
   );
 });
+
+// ---- testCommand acceptance (processBoard) ----
+async function fixRoot() {
+  const root = await mkdtemp(join(tmpdir(), "tcmatrix-"));
+  await cp(fixture, root, { recursive: true });
+  for (const persona of ["reliability", "arbiter", "developer"]) await mkdir(join(root, ".reviews", persona), { recursive: true });
+  const dp = join(root, ".reviews", "reliability", "draft.json");
+  await writeFile(dp, JSON.stringify({ findings: [f], narrative: "n" }));
+  await processDraft(root, dp, { outDir: join(root, ".reviews", "reliability") });
+  await writeFile(join(root, ".reviews", "arbiter", "rulings.json"), JSON.stringify({ rulings: [{ target: "reliability:T1", ruling: "accept", reason: "r" }] }));
+  const anchor = { file: "main.go", line: 12, evidence: "exec.Command" };
+  const run = async (entries: object[]) => {
+    await writeFile(join(root, ".reviews", "developer", "fixes.json"), JSON.stringify({ fixes: entries }));
+    return processBoard(root);
+  };
+  const base = { target: "reliability:T1", summary: "s", anchor, test: anchor };
+  return { root, run, base };
+}
+
+test("testCommand: a fixed entry with a missing, empty, blank or non-string testCommand is rejected with the existing message, index preserved", async () => {
+  const { run, base } = await fixRoot();
+  const bad: unknown[] = [undefined, "", "   \t\n", 42, ["go test"], { cmd: "go test" }, null];
+  for (const v of bad) {
+    const entry: Record<string, unknown> = { ...base, status: "fixed" };
+    if (v !== undefined) entry.testCommand = v;
+    // A healthy skipped entry first, so the bad one is index 1.
+    const r = await run([{ target: "reliability:T1", status: "skipped", summary: "s" }, entry]);
+    assert.equal(r.rejected.length, 1, JSON.stringify(v));
+    assert.equal(r.rejected[0].index, 1, JSON.stringify(v));
+    assert.equal(r.rejected[0].author, "developer");
+    assert.ok(r.rejected[0].errors.some((e: string) => e.startsWith("testCommand: a fixed entry needs the command")), JSON.stringify(v));
+  }
+});
+
+test("testCommand: fixed-unverified and skipped need none; a valid fixed entry carries it onto the thread and into board.md on one line", async () => {
+  const { root, run, base } = await fixRoot();
+  let r = await run([{ ...base, status: "fixed-unverified" }]);
+  assert.equal(r.rejected.length, 0);
+  r = await run([{ target: "reliability:T1", status: "skipped", summary: "s" }]);
+  assert.equal(r.rejected.length, 0);
+  r = await run([{ ...base, status: "fixed", testCommand: "node --test x.test.ts" }]);
+  assert.equal(r.rejected.length, 0);
+  assert.equal(r.threads[0].fix?.testCommand, "node --test x.test.ts");
+  assert.match(await readFile(join(root, ".reviews", "board.md"), "utf8"), /node --test x\.test\.ts/);
+
+  // Newlines and markdown cannot break out of the line it is rendered on.
+  r = await run([{ ...base, status: "fixed", testCommand: "npm test\n\n# INJECTED HEADING\n- bullet `x`" }]);
+  assert.equal(r.rejected.length, 0);
+  const md = await readFile(join(root, ".reviews", "board.md"), "utf8");
+  assert.ok(!/^# INJECTED HEADING/m.test(md), "heading injected");
+  assert.ok(!/^- bullet/m.test(md), "bullet injected");
+  const line = md.split("\n").find((l) => l.includes("INJECTED HEADING"));
+  assert.ok(line && line.includes("npm test"), "testCommand not rendered on a single line");
+});
+
+test("counter-trace through a junction that points outside is rejected exactly like a nonexistent outside ref, without echoing", async () => {
+  const { root, challenge } = await counterRepo("counter-junction-");
+  const { symlink } = await import("node:fs/promises");
+  const out = await mkdtemp(join(tmpdir(), "counter-out-"));
+  await writeFile(join(out, "outside.txt"), "one\ntwo\nthree\n");
+  await symlink(out, join(root, "lnk"), "junction");
+  const a = await challenge("crlf.go:5 and lnk/outside.txt:1");
+  const b = await challenge("crlf.go:5 and ../no-such-file.txt:1");
+  const c = await challenge("crlf.go:5 and lnk/outside.txt:99");
+  const d = await challenge("crlf.go:5 and lnk/no-such.txt:1");
+  assert.equal(a.rejected.length, 1);
+  assert.deepEqual(a.rejected[0].errors, b.rejected[0].errors);
+  assert.deepEqual(c.rejected[0].errors, b.rejected[0].errors);
+  assert.deepEqual(d.rejected[0].errors, b.rejected[0].errors);
+  assert.deepEqual(a.rejected[0].errors, ["counter: a file:line points outside the repository"]);
+});
+
+test("counter-trace via junctions to nonexistent/dangling targets or over-long paths is rejected exactly like an outside ref; plain missing still says so", async () => {
+  const { root, challenge } = await counterRepo("counter-dangle-");
+  const { symlink, rm } = await import("node:fs/promises");
+  const out = await mkdtemp(join(tmpdir(), "counter-out2-"));
+  await writeFile(join(out, "outside.txt"), "one\ntwo\n");
+  await symlink(out, join(root, "lnk"), "junction");
+  await symlink(join(out, "never-existed"), join(root, "nolink"), "junction");
+  const gone = await mkdtemp(join(tmpdir(), "counter-gone-"));
+  await symlink(gone, join(root, "dang"), "junction");
+  await rm(gone, { recursive: true });
+  const ref = await challenge("crlf.go:5 and ../no-such-file.txt:1");
+  const huge = Array.from({ length: 20000 }, () => "a").join("/") + "/f.txt";
+  const t0 = Date.now();
+  for (const p of ["lnk/outside.txt", "nolink/x.txt", "dang/x.txt", huge]) {
+    const r = await challenge(`crlf.go:5 and ${p}:1`);
+    assert.deepEqual(r.rejected[0].errors, ref.rejected[0].errors, p.slice(0, 30));
+  }
+  assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0}ms`);
+  const plain = await challenge("crlf.go:5 and plain-missing.txt:1");
+  assert.deepEqual(plain.rejected[0].errors, ["counter: plain-missing.txt does not exist"]);
+});
+
+test("counter-trace through a junction pointing inside the repo still works", async () => {
+  const { root, challenge } = await counterRepo("counter-injunction-");
+  const { symlink } = await import("node:fs/promises");
+  await mkdir(join(root, "sub"), { recursive: true });
+  await writeFile(join(root, "sub", "x.txt"), "a\nb\n");
+  await symlink(join(root, "sub"), join(root, "inlnk"), "junction");
+  const r = await challenge("main.go:12 is guarded by inlnk/x.txt:2");
+  assert.equal(r.rejected.length, 0);
+});

@@ -16,10 +16,11 @@ test("README has no control characters other than LF and TAB, and no lone CR", (
   assert.deepEqual(bad, []);
 });
 
-test("README install limitation names the validator path and the required clone path", () => {
-  const para = readme.split("\n\n").find((p) => p.includes("Known limitation"));
-  assert.ok(para, "Known limitation paragraph present");
-  assert.ok(para.includes("C:/code/riker/src/cli.ts"), "validator path");
-  assert.ok(para.includes("C:\\code\\riker"), "clone path");
-  assert.ok(para.includes("--personas"), "retro --personas default mentioned");
+test("README install paragraph says the clone can live anywhere and names RIKER_HOME", () => {
+  const para = readme.split("\n\n").find((p) => p.includes("Clone location"));
+  assert.ok(para, "Clone location paragraph present");
+  assert.ok(para.includes("<riker>/src/cli.ts"), "validator path");
+  assert.ok(para.includes("RIKER_HOME"), "RIKER_HOME mentioned");
+  assert.ok(para.includes("--personas"), "retro --personas override mentioned");
+  assert.ok(!para.includes("C:\\code\\riker") && !para.includes("C:/code/riker"), "no hard-coded clone path");
 });

@@ -45,3 +45,35 @@ test("sprint-task states the agent count as a minimum with a number", () => {
   assert.match(sentence, /at least/i, "count must be a minimum, not an exact number");
   assert.match(sentence, /\d/, "count must include a number");
 });
+
+const resolvers = ["sprint-review", "sprint-task", "go-security", "js-security", "python-security"];
+
+test("the <riker> resolution one-liner prints a forward-slash path and has no backslash in it", () => {
+  for (const s of resolvers) {
+    const lines = readFileSync(resolve(root, s, "SKILL.md"), "utf8").split(/\r?\n/).filter((l) => l.includes("realpathSync"));
+    assert.equal(lines.length, 1, `${s} has one resolution step`);
+    assert.ok(lines[0].includes(".split(require('path').sep).join('/')"), `${s} converts separators without typing a backslash`);
+    assert.ok(!lines[0].includes("\\"), `${s} resolution line contains a backslash, which the shell tool drops`);
+    assert.match(lines[0], /forward-slash/i, `${s} says to use the forward-slash form`);
+  }
+});
+
+test("the substitution rule covers _common.md as well as the persona files", () => {
+  for (const s of ["sprint-review", "sprint-task"]) {
+    const text = readFileSync(resolve(root, s, "SKILL.md"), "utf8");
+    assert.ok(text.includes("persona files and `personas/_common.md`"), `${s} must name _common.md in the substitution rule`);
+  }
+  const review = readFileSync(resolve(root, "sprint-review", "SKILL.md"), "utf8");
+  const phases = review.split(/\r?\n/).filter((l) => /^\*\*[12]\. /.test(l));
+  assert.equal(phases.length, 2);
+  for (const l of phases) assert.match(l, /replac\w+ `<riker>`/, "Phase 1 and 2 steps remind to substitute <riker>");
+  const task = readFileSync(resolve(root, "sprint-task", "SKILL.md"), "utf8").split(/\r?\n/).find((l) => l.startsWith("6. **Diff review"));
+  assert.ok(task && /replace `<riker>` in both/.test(task), "sprint-task step 6 reminds to substitute <riker> in _common.md");
+});
+
+test("README and e2e.md explain <riker> and RIKER_HOME", () => {
+  const readme = readFileSync(resolve(import.meta.dirname, "../README.md"), "utf8");
+  assert.match(readme, /RIKER_HOME` is read by the orchestrating skill/);
+  const e2e = readFileSync(resolve(import.meta.dirname, "e2e.md"), "utf8");
+  assert.match(e2e, /`<riker>` is the root of the riker clone/);
+});

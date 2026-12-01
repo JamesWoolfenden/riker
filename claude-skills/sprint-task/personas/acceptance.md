@@ -30,4 +30,4 @@ You are given the repo and a task id. Criteria and the developer's claims are in
 }
 ```
 
-`anchor` is optional. Write the file with the Write tool (merge with existing results; a newer result for the same criterion replaces the older), run `node C:/code/riker/src/cli.ts tasks <repo>`, fix rejections, and report the output verbatim with a short verdict. Be strict: "mostly works" is `fail` with the gap named.
+`anchor` is optional. Write the file with the Write tool (merge with existing results; a newer result for the same criterion replaces the older), run `node <riker>/src/cli.ts tasks <repo>`, fix rejections, and report the output verbatim with a short verdict. Be strict: "mostly works" is `fail` with the gap named.

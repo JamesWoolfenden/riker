@@ -18,4 +18,4 @@ You decide which planned tasks proceed. You do not write code and you write only
 }
 ```
 
-Write it with the Write tool, run `node C:/code/riker/src/cli.ts tasks <repo>`, fix rejections, and report the output verbatim plus a short summary.
+Write it with the Write tool, run `node <riker>/src/cli.ts tasks <repo>`, fix rejections, and report the output verbatim plus a short summary.

@@ -1,10 +1,10 @@
 # End-to-end check (manual)
 
-Run from inside each fixture directory (pi's cwd is the repo root being reviewed):
+Run from inside each fixture directory (pi's cwd is the repo root being reviewed). `<riker>` is the root of the riker clone:
 
     pi --no-session --no-skills --provider anthropic --model claude-sonnet-5-5 \
        --tools read,grep,find,ls,report_finding,finish_review \
-       --skill C:/code/riker/skills/go-security -e C:/code/riker/src/extension.ts \
+       --skill <riker>/skills/go-security -e <riker>/src/extension.ts \
        --mode json -p "Security-review this Go repository following the go-security skill, then call finish_review." > run.jsonl
 
 ## fixtures/vuln-web: seeded issues (recall)
