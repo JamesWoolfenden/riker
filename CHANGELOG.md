@@ -2,6 +2,25 @@
 
 All notable changes to riker. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.0] - 2026-12-01
+
+### Added
+
+- `canary` and `canary-report`: plant one deliberately wrong finding (a real quote with a claim that a guard on another line defeats) under a neutral persona name, then report whether refinement or the arbiter caught it (`caught`), it was accepted or only supported (`missed`), nobody looked (`unexamined`) or it never reached the board (`missing`). `retro` leaves the canary out of the real totals. The `sprint-review` skill gains an optional Phase 1b that tells the orchestrator how to craft the canary and to report the verdict first.
+- `retro` appends each sprint to `.reviews/retro-history.json` and prints the change against the previous sprint, labelling challenges, uncorroborated findings, rejected posts, verified fixes and the canary as `better`, `worse` or `same`.
+
+### Changed
+
+- The retro trend compares `uncorroborated` and `challenges` as shares of the sprint's findings (printed as `14/30 (47%) -> 10/18 (56%)`), so a smaller sprint no longer reads as better. `fixesVerified` is compared as the share of attempted fixes that ended verified (`11/12 (92%) -> 3/3 (100%)`), and the fix lines are labelled only when both sprints had a fix phase, otherwise `n/a (no fix phase)`. Retro proposals that change the shared `_common.md` rules use `persona: "common"` (accepted only with that file). Older history entries without the fields compare as n/a.
+- The canary reset is documented in the README and the `sprint-review` skill: `.reviews/.canary.json` is never cleared, so archive `.reviews/` (move it outside the repo; never delete it) and copy `retro-history.json` forward before planting again. The README now lists the four `canary-report` verdicts and their exit codes.
+- Persona prompts, from the second retro: refinement replies must go at least half to findings nobody has replied to yet, and a duplicate of your own finding is supported rather than refiled; BA ranks findings by harm and files at most one finding per document for sentence-level mismatches; security leaves harm that only the tool's own user can cause to reliability; QA looks first for the input that makes a new detector or canary expose itself.
+- `sprint-review` skill: the canary difficulty should vary between sprints (a guard in a different file is the harder version), and a rule never to delete `.reviews/` or recurse into a folder the orchestrator did not create, and to work around a defect in the pipeline's own commands from a scratch copy instead of editing code mid-sprint.
+
+### Fixed
+
+- Every test file now removes the temporary directories and marker files it creates (a shared `test/helpers/tmp.ts`, used from an `after` hook); a full run leaves nothing behind in the temp folder, where the older tests had left about 20,000 directories.
+- The canary: its narrative no longer says it is a canary (it leaked into the planted persona's `findings.json` and `report.md`); an accepted ruling now beats any challenge, so a canary the arbiter accepted reports `missed`; planting refuses when the persona folder already holds any file and on rejection removes only what it created.
+
 ## [0.3.1] - 2026-12-01
 
 ### Changed

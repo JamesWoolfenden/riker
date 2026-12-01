@@ -39,4 +39,4 @@ Write `<repo>/.reviews/retro/proposals.json` with the Write tool (not a shell he
 }
 ```
 
-`file` is relative to the personas directory (`qa.md`, `developer.md`, `_common.md`). Then run `node <riker>/src/cli.ts retro <repo>` and fix any proposal it rejects. Report the output verbatim, then a short plain-language summary: what worked, what did not, and your proposals in priority order.
+`file` is relative to the personas directory (`qa.md`, `developer.md`, `_common.md`). `persona` is the role whose behaviour the change affects. For a change to the shared rules in `_common.md`, use `"persona": "common"` (accepted only with `"file": "_common.md"`); do not file it under an unrelated persona. Evidence is checked the same way either way. Then run `node <riker>/src/cli.ts retro <repo>` and fix any proposal it rejects. Report the output verbatim, then a short plain-language summary: what worked, what did not, and your proposals in priority order.

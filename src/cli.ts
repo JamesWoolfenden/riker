@@ -2,6 +2,7 @@ import { resolve, join } from "node:path";
 import { processDraft } from "./draft.ts";
 import { processBoard, needsRuling } from "./board.ts";
 import { processRetro } from "./retro.ts";
+import { plantCanary, reportCanary } from "./canary.ts";
 import { access } from "node:fs/promises";
 import { checkTree, describeDiff, saveSnapshot, snapshotPath, loadSnapshot } from "./tree.ts";
 import { processTasks } from "./tasks.ts";
@@ -16,7 +17,9 @@ const USAGE = [
   "       node src/cli.ts snapshot <repoRoot>   record the working tree (HEAD and a hash of every dirty file) before Phase 1",
   "       node src/cli.ts tree <repoRoot> [--files]   compare the tree with the snapshot; exit 1 if it changed (--files lists changed paths only)",
   "       node src/cli.ts crosscheck <repoRoot> [--semgrep-config <cfg>]   run installed static analysers (semgrep, gosec, bandit) and save their hits for `board` to show beside each finding",
-  "       node src/cli.ts tasks <repoRoot>   validate the task flow (ba/tasks.json, arbiter/plan.json, developer/work.json, qa/acceptance.json) into .reviews/tasks.md",
+  "       node src/cli.ts canary <repoRoot> <finding.json> [--as <persona>]   plant one deliberately wrong finding (default persona maintainability) to test whether refinement and the arbiter catch it",
+  "       node src/cli.ts canary-report <repoRoot>   judge the planted canary from the last board run: caught (exit 0), missed, unexamined or missing (exit 1)",
+  "       node src/cli.ts tasks <repoRoot>  validate the task flow (ba/tasks.json, arbiter/plan.json, developer/work.json, qa/acceptance.json) into .reviews/tasks.md",
 ].join("\n");
 
 const DEFAULT_PERSONAS = resolve(import.meta.dirname, "..", "claude-skills", "sprint-review", "personas");
@@ -26,8 +29,27 @@ async function retro(repoRoot: string, personasDir: string): Promise<number> {
   const r = await processRetro(join(root, ".reviews"), personasDir);
   console.log(`${r.metrics.threads} findings, ${Object.keys(r.metrics.personas).length} personas; ${r.accepted.length} proposal(s) accepted, ${r.rejected.length} rejected`);
   for (const x of r.rejected) console.log(`REJECTED proposal #${x.index}:\n  - ${x.errors.join("\n  - ")}`);
+  if (r.trend.warning) console.log(`WARNING: ${r.trend.warning}`);
+  console.log("Trend:");
+  for (const l of r.trend.lines) console.log(`  ${l}`);
   console.log(`wrote ${r.metricsPath}\nwrote ${r.mdPath}`);
   return r.rejected.length > 0 ? 1 : 0;
+}
+
+async function canary(repoRoot: string, findingPath: string, persona?: string): Promise<number> {
+  const root = resolve(repoRoot);
+  const rec = await plantCanary(root, resolve(findingPath), persona);
+  console.log(`planted canary ${rec.id}`);
+  console.log(`wrote .reviews/${rec.persona}/findings.json and .reviews/.canary.json; run \`board\` so the personas and the arbiter see it, then \`canary-report\``);
+  return 0;
+}
+
+async function canaryReport(repoRoot: string): Promise<number> {
+  const r = await reportCanary(join(resolve(repoRoot), ".reviews"));
+  console.log(`CANARY ${r.verdict}: ${r.id}`);
+  console.log(`  ${r.detail}`);
+  console.log(`wrote ${r.resultPath}`);
+  return r.verdict === "caught" ? 0 : 1;
 }
 
 async function tasks(repoRoot: string): Promise<number> {
@@ -120,6 +142,30 @@ async function main(): Promise<number> {
     }
   }
   try {
+    if (args[0] === "canary") {
+      const ai = args.indexOf("--as");
+      let asPersona: string | undefined;
+      if (ai >= 0) {
+        asPersona = args[ai + 1];
+        args.splice(ai, 2);
+        if (!asPersona || !/^[a-z0-9-]+$/.test(asPersona)) {
+          console.error("--as needs a lowercase persona name such as maintainability");
+          return 2;
+        }
+      }
+      if (!args[1] || !args[2]) {
+        console.error(USAGE);
+        return 2;
+      }
+      return await canary(args[1], args[2], asPersona);
+    }
+    if (args[0] === "canary-report") {
+      if (!args[1]) {
+        console.error(USAGE);
+        return 2;
+      }
+      return await canaryReport(args[1]);
+    }
     if (args[0] === "tasks") {
       if (!args[1]) {
         console.error(USAGE);

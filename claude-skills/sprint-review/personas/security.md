@@ -24,4 +24,4 @@ Challenge a finding only with code you read, and do not support one you have not
 
 ## Severity
 
-`high` only when untrusted input reaches the sink and you traced it. A real sink whose input is only the user's own (a local CLI run by its owner) is `low` or `info`. Do not invent CVEs; note risky dependencies as an observation only.
+`high` only when untrusted input reaches the sink and you traced it. A real sink whose input is only the user's own (a local CLI run by its owner) is `low` or `info`. Do not invent CVEs; note risky dependencies as an observation only. If the only attacker is the person running the tool and the only harm is losing their own files or state (a CLI argument that overwrites their own draft, a file they planted themselves), do not file it as security: reliability owns that lens. File it only when the input comes from a source the user does not control (repo content, another service, a shared folder), and name that source in the first trace step. Symlink and path-escape findings where repo content is the untrusted source stay yours.

@@ -1,7 +1,10 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { resolve, join } from "node:path";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
+import { cleanupTmp, mkdtemp } from "./helpers/tmp.ts";
+
+after(cleanupTmp);
 import { tmpdir } from "node:os";
 import { validateFinding } from "../src/validate.ts";
 

@@ -20,10 +20,11 @@ You start these yourself: they are marked so a model cannot launch them on its o
 1. **Snapshot** the working tree so later changes can be detected.
 2. **Cross-check** (optional): run the static analysers that are installed, so the board can show whether they agree with each finding.
 3. **Review** (parallel, read-only): each persona writes `.reviews/<persona>/draft.json`.
-4. **Refinement** (one round): each persona reads the others' findings and replies with `challenge`, `support` or `extend`, each with a quoted anchor.
-5. **Tree check**, then **ruling**: the arbiter accepts, rejects, defers or escalates every disputed thread, every high finding and every uncorroborated finding of medium severity or above. `board` exits non-zero while any of those still needs a ruling, or while any post is rejected.
-6. **Fix phase** (optional, you approve each fix): a developer fixes one accepted finding with a regression test; the persona that raised it tries to defeat the fix.
-7. **Retro** (optional): per-persona metrics and validated proposals for changing the persona prompts. You approve the proposals one by one.
+4. **Canary** (optional): one deliberately wrong finding, with a real quote but a claim a guard on another line defeats, is planted under a neutral persona name, to test whether refinement and the arbiter really catch a bad claim. The plant is recorded in `.reviews/.canary.json`, which is never cleared, and it blocks the next plant in the same `.reviews/` folder. Between sprints archive `.reviews/` (move it outside the repo; never delete it) and copy `retro-history.json` into the new one so the trend survives, before planting again.
+5. **Refinement** (one round): each persona reads the others' findings and replies with `challenge`, `support` or `extend`, each with a quoted anchor.
+6. **Tree check**, then **ruling**: the arbiter accepts, rejects, defers or escalates every disputed thread, every high finding and every uncorroborated finding of medium severity or above. `board` exits non-zero while any of those still needs a ruling, or while any post is rejected.
+7. **Fix phase** (optional, you approve each fix): a developer fixes one accepted finding with a regression test; the persona that raised it tries to defeat the fix.
+8. **Retro** (optional): per-persona metrics and validated proposals for changing the persona prompts. You approve the proposals one by one. Each retro is also appended to `.reviews/retro-history.json`, and the next one prints the change since the last sprint (a higher share of findings challenged, a lower share left uncorroborated and a caught canary count as better; fixes are compared as the share of attempted fixes that ended verified, and only when both sprints had a fix phase), so a changed prompt can be judged against the sprint before it.
 
 ## The validator
 
@@ -36,6 +37,8 @@ node src/cli.ts snapshot <repo>                              record the working 
 node src/cli.ts tree <repo> [--files]                        exit 1 if the tree changed since the snapshot
 node src/cli.ts retro <repo> [--personas <dir>]              metrics and validated prompt-change proposals
 node src/cli.ts crosscheck <repo> [--semgrep-config <cfg>]   run installed static analysers; board.md then shows whether they agree with each finding
+node src/cli.ts canary <repo> <finding.json> [--as <name>]   plant one deliberately wrong finding to test the review
+node src/cli.ts canary-report <repo>                         verdict on the planted finding: caught (exit 0); missed, unexamined or missing (exit 1); exit 2 if there is no canary or no board. Delete .reviews/.canary.json (and the planted persona's folder) before planting again
 node src/cli.ts tasks <repo>                                 validate the task flow into .reviews/tasks.md
 npm test
 ```

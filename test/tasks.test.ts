@@ -1,6 +1,9 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { cp, mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { cleanupTmp, mkdtemp } from "./helpers/tmp.ts";
+
+after(cleanupTmp);
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { processTasks } from "../src/tasks.ts";

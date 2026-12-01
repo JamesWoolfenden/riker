@@ -1,6 +1,9 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { mkdir, writeFile, rm } from "node:fs/promises";
+import { cleanupTmp, mkdtemp } from "./helpers/tmp.ts";
+
+after(cleanupTmp);
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -23,6 +26,25 @@ test("board warns, on one line, when the tree check fails, and still succeeds", 
   assert.equal(lines.length, 1, r.stdout);
   assert.match(lines[0], /so staleness cannot be judged/);
   assert.match(r.stdout, /0 findings:/);
+});
+
+test("the usage text lists the canary and canary-report commands", () => {
+  const r = spawnSync(process.execPath, [cli], { encoding: "utf8" });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /node src\/cli\.ts canary <repoRoot> <finding\.json>/);
+  assert.match(r.stderr, /node src\/cli\.ts canary-report <repoRoot>/);
+});
+
+test("retro on a repo with a board prints the trend and a second run replaces the entry", async () => {
+  const root = await repo();
+  await writeFile(join(root, ".reviews", "board.json"), JSON.stringify({ threads: [], rejected: [] }));
+  const a = spawnSync(process.execPath, [cli, "retro", root], { encoding: "utf8" });
+  assert.equal(a.status, 0, a.stdout + a.stderr);
+  assert.match(a.stdout, /first recorded sprint/);
+  const b = spawnSync(process.execPath, [cli, "retro", root], { encoding: "utf8" });
+  assert.equal(b.status, 0, b.stdout + b.stderr);
+  assert.match(b.stdout, /first recorded sprint/);
+  await rm(root, { recursive: true, force: true });
 });
 
 test("board prints no tree warning when there is simply no snapshot", async () => {

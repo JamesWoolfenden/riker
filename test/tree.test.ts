@@ -1,7 +1,10 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { cleanupTmp, mkdtemp, trackTmp } from "./helpers/tmp.ts";
+
+after(cleanupTmp);
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { existsSync } from "node:fs";
@@ -72,8 +75,8 @@ test("a new commit is reported as HEAD moving", async () => {
 
 test("takeSnapshot does not run commands configured in the reviewed repo's .git/config (core.fsmonitor)", async () => {
   const { root, reviews } = await repo();
-  const marker = join(root, "..", `fsmonitor-marker-${Date.now()}.txt`);
-  const script = join(root, "..", `fsmonitor-${Date.now()}.cjs`);
+  const marker = trackTmp(join(root, "..", `fsmonitor-marker-${Date.now()}.txt`));
+  const script = trackTmp(join(root, "..", `fsmonitor-${Date.now()}.cjs`));
   await writeFile(script, `require("fs").writeFileSync(${JSON.stringify(marker)}, "ran");\n`);
   git(root, "config", "core.fsmonitor", `node "${script.split("\\").join("/")}"`);
   await saveSnapshot(root, reviews);
@@ -89,8 +92,8 @@ test("a git call that exceeds its timeout fails with a clear error", async () =>
 for (const driver of ["evil", "a=b"]) {
   test(`takeSnapshot does not run a clean filter configured in the reviewed repo (driver name ${driver})`, async () => {
     const { root, reviews } = await repo();
-    const marker = join(root, "..", `filter-marker-${Date.now()}.txt`);
-    const script = join(root, "..", `filter-${Date.now()}.cjs`);
+    const marker = trackTmp(join(root, "..", `filter-marker-${Date.now()}.txt`));
+    const script = trackTmp(join(root, "..", `filter-${Date.now()}.cjs`));
     await writeFile(script, `require("fs").writeFileSync(${JSON.stringify(marker)}, "ran");\n`);
     await writeFile(join(root, ".gitattributes"), `*.go filter=${driver}\n`);
     git(root, "add", "-A");
@@ -107,8 +110,8 @@ for (const driver of ["evil", "a=b"]) {
 
 test("takeSnapshot does not run a clean filter configured in a submodule's own config", async () => {
   const { root, reviews } = await repo();
-  const marker = join(root, "..", `sub-filter-marker-${Date.now()}.txt`);
-  const script = join(root, "..", `sub-filter-${Date.now()}.cjs`);
+  const marker = trackTmp(join(root, "..", `sub-filter-marker-${Date.now()}.txt`));
+  const script = trackTmp(join(root, "..", `sub-filter-${Date.now()}.cjs`));
   await writeFile(script, `require("fs").writeFileSync(${JSON.stringify(marker)}, "ran");\n`);
   // the submodule's upstream, with a filter attribute for *.go
   const upstream = await mkdtemp(join(tmpdir(), "tree-subsrc-"));
