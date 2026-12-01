@@ -4,6 +4,7 @@ import { processBoard } from "./board.ts";
 import { processRetro } from "./retro.ts";
 import { checkTree, describeDiff, saveSnapshot } from "./tree.ts";
 import { processTasks } from "./tasks.ts";
+import { runTools, saveCrosscheck } from "./crosscheck.ts";
 
 const USAGE = [
   "usage: node src/cli.ts <repoRoot> [draft.json] [--persona <name>]",
@@ -13,6 +14,7 @@ const USAGE = [
   "       node src/cli.ts retro <repoRoot> [--personas <dir>]   metrics from the board plus validated prompt-change proposals",
   "       node src/cli.ts snapshot <repoRoot>   record the working tree (HEAD and a hash of every dirty file) before Phase 1",
   "       node src/cli.ts tree <repoRoot> [--files]   compare the tree with the snapshot; exit 1 if it changed (--files lists changed paths only)",
+  "       node src/cli.ts crosscheck <repoRoot> [--semgrep-config <cfg>]   run installed static analysers (semgrep, gosec, bandit) and save their hits for `board` to show beside each finding",
   "       node src/cli.ts tasks <repoRoot>   validate the task flow (ba/tasks.json, arbiter/plan.json, developer/work.json, qa/acceptance.json) into .reviews/tasks.md",
 ].join("\n");
 
@@ -35,6 +37,17 @@ async function tasks(repoRoot: string): Promise<number> {
   for (const t of r.tasks.filter((t) => t.state === "failed")) console.log(`FAILED ${t.task.id}`);
   console.log(`wrote ${r.jsonPath}\nwrote ${r.mdPath}`);
   return r.rejected.length > 0 || n("failed") > 0 ? 1 : 0;
+}
+
+async function crosscheck(repoRoot: string, semgrepConfig?: string): Promise<number> {
+  const root = resolve(repoRoot);
+  const r = runTools(root, { semgrepConfig });
+  const p = await saveCrosscheck(join(root, ".reviews"), r);
+  for (const [t, n] of Object.entries(r.ran)) console.log(`${t}: ${n} issue(s)`);
+  for (const [t, why] of Object.entries(r.skipped)) console.log(`${t}: skipped (${why})`);
+  if (Object.keys(r.ran).length === 0) console.log("no static analysers ran; the board will show no cross-check");
+  console.log(`wrote ${p}`);
+  return 0;
 }
 
 async function snapshot(repoRoot: string): Promise<number> {
@@ -73,7 +86,7 @@ async function board(repoRoot: string, trustGone: boolean): Promise<number> {
   }
   const r = await processBoard(resolve(repoRoot), undefined, { trustGone });
   const n = (s: string) => r.threads.filter((t) => t.state === s).length;
-  console.log(`${r.threads.length} findings: ${n("agreed")} uncontested, ${n("ruled")} ruled, ${n("disputed-unruled")} disputed-unruled, ${n("fixed-unverified")} fixed-unverified, ${n("verified")} verified, ${n("reopened")} reopened`);
+  console.log(`${r.threads.length} findings: ${n("agreed")} corroborated, ${n("uncorroborated")} uncorroborated, ${n("ruled")} ruled, ${n("disputed-unruled")} disputed-unruled, ${n("fixed-unverified")} fixed-unverified, ${n("verified")} verified, ${n("reopened")} reopened`);
   for (const x of r.rejected) console.log(`REJECTED ${x.author} #${x.index}:\n  - ${x.errors.join("\n  - ")}`);
   for (const t of r.threads.filter((t) => t.state === "disputed-unruled")) console.log(`UNRULED ${t.id}`);
   console.log(`wrote ${r.jsonPath}\nwrote ${r.mdPath}`);
@@ -100,6 +113,14 @@ async function main(): Promise<number> {
         return 2;
       }
       return await tasks(args[1]);
+    }
+    if (args[0] === "crosscheck") {
+      if (!args[1]) {
+        console.error(USAGE);
+        return 2;
+      }
+      const ci = args.indexOf("--semgrep-config");
+      return await crosscheck(args[1], ci >= 0 ? args[ci + 1] : undefined);
     }
     if (args[0] === "snapshot" || args[0] === "tree") {
       if (!args[1]) {

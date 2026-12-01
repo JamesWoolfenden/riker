@@ -1,7 +1,8 @@
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { resolveAnchor } from "./validate.ts";
 import type { Finding } from "./schema.ts";
+import { hitsNear, crosscheckPath, type ToolHit } from "./crosscheck.ts";
 
 export const REPLY_KINDS = ["challenge", "support", "extend", "verified", "not-fixed"] as const;
 export const FIX_STATUSES = ["fixed", "fixed-unverified", "skipped"] as const;
@@ -15,6 +16,8 @@ export interface Reply {
   kind: (typeof REPLY_KINDS)[number];
   body: string;
   anchor: Anchor;
+  /** challenges only: the exact path or guard that defeats the finding, as file:line references */
+  counter?: string;
 }
 export interface Ruling {
   target: string;
@@ -26,6 +29,8 @@ export interface Fix {
   target: string;
   status: (typeof FIX_STATUSES)[number];
   summary: string;
+  /** command that runs the regression test; the orchestrator re-runs it against the pre-fix code */
+  testCommand?: string;
   /** the changed code */
   anchor?: Anchor;
   /** the regression test */
@@ -38,7 +43,9 @@ export interface Thread {
   replies: Reply[];
   ruling?: Ruling;
   fix?: Fix;
-  state: "agreed" | "disputed-unruled" | "ruled" | "fixed-unverified" | "verified" | "reopened";
+  /** static analysis cross-check, present when `crosscheck` was run: which tools ran and which flagged this spot */
+  tools?: { ran: string[]; hits: ToolHit[] };
+  state: "uncorroborated" | "agreed" | "disputed-unruled" | "ruled" | "fixed-unverified" | "verified" | "reopened";
 }
 export interface BoardResult {
   threads: Thread[];
@@ -126,6 +133,9 @@ export async function processBoard(
     else if (!t.ruling || t.ruling.ruling !== "accept") errors.push("target: only findings the arbiter accepted can be fixed");
     if (!FIX_STATUSES.includes(x?.status)) errors.push(`status: must be one of ${FIX_STATUSES.join(", ")}`);
     if (typeof x?.summary !== "string" || x.summary.trim() === "") errors.push("summary: required");
+    if (x?.status === "fixed" && (typeof x?.testCommand !== "string" || x.testCommand.trim() === "")) {
+      errors.push("testCommand: a fixed entry needs the command that runs its regression test, so it can be re-run against the pre-fix code");
+    }
     if (x?.status !== "skipped") {
       errors.push(...(await checkAnchorField(x?.anchor)).map((e) => "changed code " + e));
       errors.push(...(await checkAnchorField(x?.test)).map((e) => "test " + e));
@@ -134,6 +144,7 @@ export async function processBoard(
     else {
       t!.fix = {
         target: x.target, status: x.status, summary: x.summary,
+        ...(x.testCommand ? { testCommand: x.testCommand } : {}),
         ...(x.anchor ? { anchor: x.anchor } : {}),
         ...(x.test ? { test: x.test } : {}),
       };
@@ -155,9 +166,26 @@ export async function processBoard(
       if (!REPLY_KINDS.includes(r?.kind)) errors.push(`kind: must be one of ${REPLY_KINDS.join(", ")}`);
       if (typeof r?.body !== "string" || r.body.trim() === "") errors.push("body: required");
       errors.push(...(await checkAnchorField(r?.anchor, `reply|${author}|${r?.target}|${r?.kind}|${r?.body}`)));
+      // A challenge must name the exact path or guard that defeats the finding, and every
+      // file:line it cites must exist, so "this is wrong" cannot stand without a counter-trace.
+      if (r?.kind === "challenge") {
+        const refs = typeof r?.counter === "string" ? [...r.counter.matchAll(/([\w./\\-]+\.\w+):(\d+)/g)] : [];
+        if (refs.length === 0) errors.push("counter: a challenge needs a counter-trace citing at least one file:line");
+        for (const m of refs) {
+          const lines = await readFile(resolve(repoRoot, m[1]), "utf8").then((s) => s.split(/\r?\n/).length, () => 0);
+          if (lines === 0) errors.push(`counter: ${m[1]} does not exist`);
+          else if (Number(m[2]) < 1 || Number(m[2]) > lines) errors.push(`counter: ${m[1]}:${m[2]} is outside the file (${lines} lines)`);
+        }
+      }
       if (errors.length) rejected.push({ author, index, errors });
-      else t!.replies.push({ author, target: r.target, kind: r.kind, body: r.body, anchor: r.anchor });
+      else t!.replies.push({ author, target: r.target, kind: r.kind, body: r.body, anchor: r.anchor, ...(r.counter ? { counter: r.counter } : {}) });
     }
+  }
+
+  // Independent signal: did a static analysis tool flag the same spot? Informational, never a veto.
+  const cc = await readJson(crosscheckPath(reviewsDir));
+  if (cc) {
+    for (const t of threads.values()) t.tools = { ran: Object.keys(cc.ran ?? {}), hits: hitsNear(cc.hits ?? [], t.finding.file, t.finding.line) };
   }
 
   for (const t of threads.values()) {
@@ -167,7 +195,14 @@ export async function processBoard(
         last?.kind === "not-fixed" ? "reopened" : last?.kind === "verified" && t.fix.status === "fixed" ? "verified" : "fixed-unverified";
       continue;
     }
-    t.state = t.ruling ? "ruled" : t.replies.some((r) => r.kind === "challenge") ? "disputed-unruled" : "agreed";
+    // "uncorroborated": no other persona examined it; silence is not agreement.
+    t.state = t.ruling
+      ? "ruled"
+      : t.replies.some((r) => r.kind === "challenge")
+        ? "disputed-unruled"
+        : t.replies.some((r) => r.kind === "support" || r.kind === "extend")
+          ? "agreed"
+          : "uncorroborated";
   }
   const list = [...threads.values()];
   // Append-only ledger of accepted posts, so a post survives its evidence being fixed away.
@@ -191,13 +226,19 @@ export function renderBoard(threads: Thread[]): string {
   const out = ["# Sprint board", ""];
   const by = (s: Thread["state"]) => threads.filter((t) => t.state === s).length;
   out.push(
-    `${threads.length} finding(s): ${by("agreed")} uncontested, ${by("ruled")} ruled, ${by("disputed-unruled")} disputed and awaiting a ruling, ${by("fixed-unverified")} fixed awaiting verification, ${by("verified")} verified, ${by("reopened")} reopened.`,
+    `${threads.length} finding(s): ${by("agreed")} corroborated, ${by("uncorroborated")} uncorroborated (no other persona examined them),${by("ruled")} ruled, ${by("disputed-unruled")} disputed and awaiting a ruling, ${by("fixed-unverified")} fixed awaiting verification, ${by("verified")} verified, ${by("reopened")} reopened.`,
     "",
   );
   for (const t of threads) {
     const f = t.finding;
     out.push(`## [${t.persona}] ${one(f.title)}`, "", `- ${f.severity}/${f.confidence} - ${one(f.file)}:${f.line} - ${one(f.cwe)}`, `- State: ${t.state}`, "");
-    for (const r of t.replies) out.push(`- **${r.author}** (${r.kind}): ${one(r.body)} - ${one(r.anchor.file)}:${r.anchor.line}`);
+    if (t.tools && t.tools.ran.length) {
+      out.push(t.tools.hits.length ? `- Static tools agree: ${t.tools.hits.map((h) => `${h.tool} ${h.rule} (line ${h.line})`).join(", ")}` : `- Static tools (${t.tools.ran.join(", ")}) did not flag this spot`);
+    }
+    for (const r of t.replies) {
+      out.push(`- **${r.author}** (${r.kind}): ${one(r.body)} - ${one(r.anchor.file)}:${r.anchor.line}`);
+      if (r.counter) out.push(`  - counter-trace: ${one(r.counter)}`);
+    }
     if (t.fix) {
       const where = t.fix.anchor ? ` - ${one(t.fix.anchor.file)}:${t.fix.anchor.line}` : "";
       const test = t.fix.test ? ` (test ${one(t.fix.test.file)}:${t.fix.test.line})` : "";

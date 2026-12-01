@@ -64,7 +64,7 @@ export async function computeMetrics(reviewsDir: string): Promise<Metrics> {
     m.findings++;
     bump(m.bySeverity, t.finding.severity);
     if (t.ruling) bump(m.rulings, t.ruling.ruling);
-    if (t.state === "agreed") m.uncontested++;
+    if (t.state === "agreed" || t.state === "uncorroborated") m.uncontested++;
     m.challengesReceived += t.replies.filter((r) => r.kind === "challenge").length;
     if (t.fix) bump(m.fixes, t.state === "reopened" ? "reopened" : t.state === "verified" ? "verified" : t.fix.status);
     if (t.state === "reopened") total.reopened++;

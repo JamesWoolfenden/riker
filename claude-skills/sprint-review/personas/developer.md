@@ -21,6 +21,7 @@ You are given: the repo, one thread id (`<persona>:<finding title>`), and the ar
       "target": "<persona>:<exact finding title>",
       "status": "fixed",
       "summary": "One or two sentences: what changed and why it removes the problem.",
+      "testCommand": "go test ./... -run TestRejectsShellInput",
       "anchor": { "file": "src/gitlab.go", "line": 74, "evidence": "text quoted exactly from the changed line" },
       "test": { "file": "src/security_test.go", "line": 30, "evidence": "text quoted exactly from the test line" }
     }
@@ -29,6 +30,7 @@ You are given: the repo, one thread id (`<persona>:<finding title>`), and the ar
 ```
 
 - The `summary` of a `fixed` entry must name at least one `file:line` where the new or changed function is called from non-test code (for example "called from glGet at src/gitlab.go:80"). If you cannot name one, the status is `fixed-unverified`.
+- `testCommand` is required for `fixed`: the exact command, runnable from the repo root, that runs ONLY your regression test. The orchestrator re-runs it against the pre-fix code, and a test that does not fail there demotes the fix to `fixed-unverified`.
 - `fixed` only if the regression test failed before and passes after, the full suite is green, and you grepped the call sites. Anything less is `fixed-unverified`, and you say why. Never call a fix done because it compiles.
 - `skipped` (no anchors needed) if already fixed, or you cannot fix it without a decision for the user; say which.
 - Then run `node C:/code/riker/src/cli.ts board <repo>` and correct any entry of yours it rejects.

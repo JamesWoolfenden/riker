@@ -49,13 +49,14 @@ You are given the other personas' `findings.json` paths. Read them. For each fin
       "target": "<their-persona>:<exact finding title>",
       "kind": "challenge|support|extend",
       "body": "One or two sentences.",
+      "counter": "challenge only: main.go:41 returns early when input is empty, so main.go:90 is never reached",
       "anchor": { "file": "main.go", "line": 90, "evidence": "text quoted exactly from that line" }
     }
   ]
 }
 ```
 
-- `challenge`: you think it is wrong, overstated, or its fix would cause a problem in your area. `support`: you independently confirmed it. `extend`: you add a consequence or a related gap.
+- `challenge`: you think it is wrong, overstated, or its fix would cause a problem in your area. A challenge MUST carry `counter`: the exact guard, caller or path that defeats the finding, written as `file:line` references you have read. The validator rejects a challenge with no `file:line` in `counter`, or one pointing outside the file. "This seems fine" is not a challenge. `support`: you independently confirmed it. `extend`: you add a consequence or a related gap.
 - Every reply needs an anchor you read yourself. Do not support a finding you have not checked against the code. Agreement without a check is worthless.
 - Do not reply to your own findings. Do not reply to everything: only where you add information. Prefer fewer, sharper replies.
 - Then run `node C:/code/riker/src/cli.ts board <repo>` and fix any of YOUR replies it rejects. Ignore other personas' rejections.

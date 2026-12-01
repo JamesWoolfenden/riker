@@ -34,6 +34,7 @@ node src/cli.ts board <repo> [--trust-gone]              merge findings, replies
 node src/cli.ts snapshot <repo>                          record the working tree before Phase 1
 node src/cli.ts tree <repo> [--files]                    exit 1 if the tree changed since the snapshot
 node src/cli.ts retro <repo> [--personas <dir>]          metrics and validated prompt-change proposals
+node src/cli.ts crosscheck <repo>                       run installed static analysers; board.md then shows whether they agree with each finding
 node src/cli.ts tasks <repo>                             validate the task flow into .reviews/tasks.md
 npm test
 ```
@@ -44,6 +45,8 @@ What it checks:
 - **Drift:** board posts survive line numbers shifting after a fix. Evidence deleted by a fix is accepted only for posts that were already accepted earlier (an append-only ledger in `.reviews/accepted.json`).
 - **Baselines:** a clean run is saved as `baseline.json`. The next run must account for every earlier finding as `fixed`, `still-present` or `unverifiable`.
 - **Roles:** only arbiter-accepted findings can be fixed; the developer cannot verify its own fix; QA cannot pass a criterion without evidence; a task with open questions cannot be accepted.
+- **Cross-check:** `crosscheck` runs semgrep, gosec and bandit when installed and `board` shows beside each finding whether a tool flagged the same spot (within 3 lines). It is an independent signal for the arbiter, never a veto.
+- **Adversarial rigour:** a `challenge` must carry a counter-trace of real `file:line` references; a finding no other persona examined is `uncorroborated`, not agreed, and the arbiter rules on those at medium severity and above; a `fixed` entry needs a `testCommand`, which the orchestrator re-runs against the pre-fix code to confirm the test fails without the fix.
 
 ## Install
 

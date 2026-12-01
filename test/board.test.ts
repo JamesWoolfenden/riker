@@ -25,7 +25,7 @@ test("board merges findings, replies and rulings and flags unruled disputes", as
     join(root, ".reviews", "qa", "replies.json"),
     JSON.stringify({
       replies: [
-        { target: "reliability:T1", kind: "challenge", body: "no test covers this", anchor },
+        { target: "reliability:T1", kind: "challenge", body: "no test covers this", anchor, counter: "main.go:12 is never reached from input" },
         { target: "reliability:nope", kind: "support", body: "x", anchor },
         { target: "reliability:T1", kind: "support", body: "bad anchor", anchor: { ...anchor, evidence: "zzz" } },
       ],
@@ -68,7 +68,7 @@ test("developer fixes need an accepted ruling and real anchors; the author verif
   await writeFile(dp, JSON.stringify({ findings: [f], narrative: "n" }));
   await processDraft(root, dp, { outDir: join(root, ".reviews", "reliability") });
   const anchor = { file: "main.go", line: 12, evidence: "exec.Command" };
-  const fix = { target: "reliability:T1", status: "fixed", summary: "done", anchor, test: anchor };
+  const fix = { target: "reliability:T1", status: "fixed", summary: "done", testCommand: "go test ./...", anchor, test: anchor };
   const put = (persona: string, name: string, body: unknown) => writeFile(join(root, ".reviews", persona, name), JSON.stringify(body));
 
   // Not accepted yet: the fix is rejected.
@@ -148,4 +148,46 @@ test("a post accepted earlier stays valid after a fix deletes its evidence; a ne
   await writeFile(rulings, JSON.stringify({ rulings: [{ ...ruling, reason: "something new" }] }));
   r = await processBoard(root);
   assert.equal(r.rejected.length, 1);
+});
+
+test("a challenge needs a real counter-trace; silence is uncorroborated, not agreed", async () => {
+  const root = await mkdtemp(join(tmpdir(), "counter-"));
+  await cp(fixture, root, { recursive: true });
+  for (const persona of ["reliability", "qa"]) await mkdir(join(root, ".reviews", persona), { recursive: true });
+  const dp = join(root, ".reviews", "reliability", "draft.json");
+  await writeFile(dp, JSON.stringify({ findings: [f], narrative: "n" }));
+  await processDraft(root, dp, { outDir: join(root, ".reviews", "reliability") });
+  let r = await processBoard(root);
+  assert.equal(r.threads[0].state, "uncorroborated");
+
+  const anchor = { file: "main.go", line: 12, evidence: "exec.Command" };
+  const reply = (extra: object) => writeFile(join(root, ".reviews", "qa", "replies.json"), JSON.stringify({ replies: [{ target: "reliability:T1", kind: "challenge", body: "wrong", anchor, ...extra }] }));
+  for (const counter of [undefined, "it is fine", "nope.go:3 guards it", "main.go:99999 guards it"]) {
+    await reply(counter === undefined ? {} : { counter });
+    r = await processBoard(root);
+    assert.equal(r.rejected.length, 1, String(counter));
+    assert.equal(r.threads[0].state, "uncorroborated");
+  }
+  await reply({ counter: "main.go:12 is only reached after validation" });
+  r = await processBoard(root);
+  assert.equal(r.rejected.length, 0);
+  assert.equal(r.threads[0].state, "disputed-unruled");
+
+  await writeFile(join(root, ".reviews", "qa", "replies.json"), JSON.stringify({ replies: [{ target: "reliability:T1", kind: "support", body: "confirmed", anchor }] }));
+  assert.equal((await processBoard(root)).threads[0].state, "agreed");
+});
+
+test("a fixed entry without a testCommand is rejected", async () => {
+  const root = await mkdtemp(join(tmpdir(), "tc-"));
+  await cp(fixture, root, { recursive: true });
+  for (const persona of ["reliability", "arbiter", "developer"]) await mkdir(join(root, ".reviews", persona), { recursive: true });
+  const dp = join(root, ".reviews", "reliability", "draft.json");
+  await writeFile(dp, JSON.stringify({ findings: [f], narrative: "n" }));
+  await processDraft(root, dp, { outDir: join(root, ".reviews", "reliability") });
+  await writeFile(join(root, ".reviews", "arbiter", "rulings.json"), JSON.stringify({ rulings: [{ target: "reliability:T1", ruling: "accept", reason: "r" }] }));
+  const anchor = { file: "main.go", line: 12, evidence: "exec.Command" };
+  await writeFile(join(root, ".reviews", "developer", "fixes.json"), JSON.stringify({ fixes: [{ target: "reliability:T1", status: "fixed", summary: "s", anchor, test: anchor }] }));
+  const r = await processBoard(root);
+  assert.equal(r.rejected.length, 1);
+  assert.ok(r.rejected[0].errors[0].startsWith("testCommand"));
 });
