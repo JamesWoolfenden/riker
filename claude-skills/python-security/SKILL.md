@@ -1,6 +1,7 @@
 ---
 name: python-security
 description: Review a Python (Django, Flask, FastAPI, scripts, CLIs) codebase for security vulnerabilities and record verified findings in a draft file that a validator checks against the real code. Use when asked to security-review, audit, or analyse Python code.
+disable-model-invocation: true
 ---
 
 # Python security review

@@ -38,9 +38,10 @@ const readJson = async (p: string): Promise<any | undefined> => {
   }
 };
 const bump = (o: Record<string, number>, k: string) => (o[k] = (o[k] ?? 0) + 1);
+const counts = (): Record<string, number> => Object.create(null);
 const blank = (): PersonaMetrics => ({
-  findings: 0, bySeverity: {}, rulings: {}, uncontested: 0, repliesWritten: {}, challengesReceived: 0,
-  fixes: {}, rejectedPosts: 0, relocatedAnchors: 0, goneAnchors: 0, reruns: 0,
+  findings: 0, bySeverity: counts(), rulings: counts(), uncontested: 0, repliesWritten: counts(), challengesReceived: 0,
+  fixes: counts(), rejectedPosts: 0, relocatedAnchors: 0, goneAnchors: 0, reruns: 0,
 });
 
 /** Compute sprint metrics from .reviews/board.json (run `board` first). */
@@ -48,8 +49,9 @@ export async function computeMetrics(reviewsDir: string): Promise<Metrics> {
   const board = await readJson(join(reviewsDir, "board.json"));
   if (!board?.threads) throw new Error(`no board.json in ${reviewsDir}; run the board command first`);
   const threads = board.threads as Thread[];
-  const personas: Record<string, PersonaMetrics> = {};
-  const get = (p: string) => (personas[p] ??= blank());
+  // persona names come from directory and author names: no prototype, so "__proto__" and "constructor" are plain keys
+  const personas: Record<string, PersonaMetrics> = Object.create(null);
+  const get =(p: string) => (personas[p] ??= blank());
   const total = { relocatedAnchors: 0, goneAnchors: 0, rejectedPosts: 0, ledgerSize: 0, reopened: 0 };
 
   const anchors = (t: Thread): { who: string; a: any }[] => [
@@ -107,13 +109,13 @@ export async function validateProposals(
   const list = ((input as { proposals?: unknown[] })?.proposals ?? []) as any[];
   const metricOk = (ref: string): boolean => {
     const [head, ...rest] = ref.split(".");
-    if (head === "total") return rest.length === 1 && rest[0] in metrics.total;
-    const p = metrics.personas[head];
-    return !!p && rest.length >= 1 && rest[0] in p;
+    if (head === "total") return rest.length === 1 && Object.hasOwn(metrics.total, rest[0]);
+    const p = Object.hasOwn(metrics.personas, head) ? metrics.personas[head] : undefined;
+    return !!p && rest.length >= 1 && Object.hasOwn(p, rest[0]);
   };
   for (const [index, p] of list.entries()) {
     const errors: string[] = [];
-    let personaOk = typeof p?.persona === "string" && p.persona in metrics.personas;
+    let personaOk = typeof p?.persona === "string" && Object.hasOwn(metrics.personas, p.persona);
     if (!personaOk && typeof p?.persona === "string" && /^[a-z0-9-]+$/.test(p.persona)) {
       // roles that raise no findings (developer, arbiter) still have a prompt that a retro may change
       try { await access(join(personasDir, `${p.persona}.md`)); personaOk = true; } catch { /* not a persona */ }

@@ -1,6 +1,7 @@
 ---
 name: go-security
 description: Review a Go codebase for security vulnerabilities and record verified findings in a draft file that a validator checks against the real code. Use when asked to security-review, audit, or analyse Go code.
+disable-model-invocation: true
 ---
 
 # Go security review

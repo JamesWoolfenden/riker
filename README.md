@@ -45,7 +45,7 @@ What it checks:
 - **Drift:** board posts survive line numbers shifting after a fix. Evidence deleted by a fix is accepted only for posts that were already accepted earlier (an append-only ledger in `.reviews/accepted.json`).
 - **Baselines:** a clean run is saved as `baseline.json`. The next run must account for every earlier finding as `fixed`, `still-present` or `unverifiable`.
 - **Roles:** only arbiter-accepted findings can be fixed; the developer cannot verify its own fix; QA cannot pass a criterion without evidence; a task with open questions cannot be accepted.
-- **Cross-check:** `crosscheck` runs semgrep, gosec and bandit when installed and `board` shows beside each finding whether a tool flagged the same spot (within 3 lines). It is an independent signal for the arbiter, never a veto.
+- **Cross-check:** `crosscheck` runs semgrep, gosec and bandit when installed and `board` shows beside each finding whether a tool flagged the same spot (within 3 lines). It is an independent signal for the arbiter, never a veto. Run it as `node src/cli.ts crosscheck <repoRoot> [--semgrep-config <cfg>]`; `<cfg>` is passed to semgrep as `--config` and defaults to `auto`. The default `auto` config fetches rules over the network and may send usage metrics, so for offline or sensitive use pass a local config (a rules file or directory, for example `--semgrep-config ./semgrep-rules`).
 - **Adversarial rigour:** a `challenge` must carry a counter-trace of real `file:line` references; a finding no other persona examined is `uncorroborated`, not agreed, and the arbiter rules on those at medium severity and above; a `fixed` entry needs a `testCommand`, which the orchestrator re-runs against the pre-fix code to confirm the test fails without the fix.
 
 ## Install

@@ -2,7 +2,7 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { resolveAnchor, escapesRoot } from "./validate.ts";
 import { SEVERITIES, CONFIDENCES, type Finding } from "./schema.ts";
-import { hitsNear, crosscheckPath, type ToolHit } from "./crosscheck.ts";
+import { hitsNear, crosscheckPath, toolsCovering, currentHead, type ToolHit } from "./crosscheck.ts";
 
 export const REPLY_KINDS = ["challenge", "support", "extend", "verified", "not-fixed"] as const;
 export const FIX_STATUSES = ["fixed", "fixed-unverified", "skipped"] as const;
@@ -44,7 +44,7 @@ export interface Thread {
   ruling?: Ruling;
   fix?: Fix;
   /** static analysis cross-check, present when `crosscheck` was run: which tools ran and which flagged this spot */
-  tools?: { ran: string[]; hits: ToolHit[] };
+  tools?: { ran: string[]; hits: ToolHit[]; /** set when the results were produced on a different commit than the repo's current HEAD */ staleHead?: string };
   state: "uncorroborated" | "agreed" | "disputed-unruled" | "ruled" | "fixed-unverified" | "verified" | "reopened";
 }
 export interface BoardResult {
@@ -298,8 +298,17 @@ export async function processBoard(
 
   // Independent signal: did a static analysis tool flag the same spot? Informational, never a veto.
   const cc = await readJson(crosscheckPath(reviewsDir));
-  if (cc) {
-    for (const t of threads.values()) t.tools = { ran: Object.keys(cc.ran ?? {}), hits: hitsNear(cc.hits ?? [], t.finding.file, t.finding.line) };
+  if (cc && typeof cc === "object" && !Array.isArray(cc)) {
+    // crosscheck.json is hand-editable: accept any shape, use only what is well-formed, never throw.
+    const ran = cc.ran && typeof cc.ran === "object" && !Array.isArray(cc.ran) ? Object.keys(cc.ran) : [];
+    const allHits: ToolHit[] = (Array.isArray(cc.hits) ? cc.hits : [])
+      .filter((h: any) => h && typeof h === "object" && typeof h.file === "string" && typeof h.line === "number" && Number.isFinite(h.line))
+      .map((h: any) => ({ tool: String(h.tool ?? ""), rule: String(h.rule ?? ""), file: h.file, line: h.line, message: String(h.message ?? "") }));
+    // Only a well-formed stamped head that differs from a readable current HEAD counts as stale; unstamped or unreadable says nothing.
+    const stamp = typeof cc.head === "string" && /^[0-9a-f]{7,64}$/i.test(cc.head) ? cc.head : "";
+    const now = stamp ? currentHead(repoRoot) : null;
+    const staleHead = stamp && now && now !== stamp ? stamp.slice(0, 7) : undefined;
+    for (const t of threads.values()) t.tools = { ran, hits: hitsNear(allHits, t.finding.file, t.finding.line), ...(staleHead ? { staleHead } : {}) };
   }
 
   for (const t of threads.values()) {
@@ -358,7 +367,16 @@ export function renderBoard(threads: Thread[]): string {
     const f = t.finding;
     out.push(`## [${t.persona}] ${one(f.title)}`, "", `- ${f.severity}/${f.confidence} - ${one(f.file)}:${f.line} - ${one(f.cwe)}`, `- State: ${t.state}`, "");
     if (t.tools && t.tools.ran.length) {
-      out.push(t.tools.hits.length ? `- Static tools agree: ${t.tools.hits.map((h) => `${h.tool} ${h.rule} (line ${h.line})`).join(", ")}` : `- Static tools (${t.tools.ran.join(", ")}) did not flag this spot`);
+      const covering = toolsCovering(t.tools.ran, f.file);
+      const stale = t.tools.staleHead ? `- static tools ran on an older commit (${one(t.tools.staleHead)}): result may be stale` : "";
+      if (t.tools.hits.length) {
+        out.push(`- Static tools agree: ${t.tools.hits.map((h) => `${one(h.tool)} ${one(h.rule)} (line ${one(h.line)})`).join(", ")}`);
+        if (stale) out.push(stale);
+      } else if (stale) {
+        out.push(stale);
+      } else {
+        out.push(covering.length ? `- Static tools (${covering.map(one).join(", ")}) did not flag this spot` : `- no static tool that ran covers this file type`);
+      }
     }
     for (const r of t.replies) {
       out.push(`- **${r.author}** (${r.kind}): ${one(r.body)} - ${one(r.anchor.file)}:${r.anchor.line}`);

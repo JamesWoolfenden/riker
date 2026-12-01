@@ -1,6 +1,7 @@
 ---
 name: js-security
 description: Review a JavaScript or TypeScript (Node.js, Express, browser) codebase for security vulnerabilities and record verified findings in a draft file that a validator checks against the real code. Use when asked to security-review, audit, or analyse JS/TS code.
+disable-model-invocation: true
 ---
 
 # JavaScript / TypeScript security review

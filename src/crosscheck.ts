@@ -3,6 +3,7 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join, relative, resolve, isAbsolute, sep } from "node:path";
+import { runGit } from "./tree.ts";
 
 /** One issue reported by a static analysis tool, normalised. */
 export interface ToolHit {
@@ -18,6 +19,57 @@ export interface CrosscheckResult {
   /** tools that were not installed or failed, with the reason */
   skipped: Record<string, string>;
   hits: ToolHit[];
+  /** git HEAD of the reviewed repo when the tools ran; null when it could not be read. Absent in older files. */
+  head?: string | null;
+  /** ISO timestamp of the run. Absent in older files. */
+  at?: string;
+}
+
+/**
+ * File extensions each tool analyses; used so "did not flag" is only claimed where a tool could have looked.
+ * semgrep's `--config auto` runs no general rules on .json, .yml or .yaml, so they are deliberately absent.
+ */
+export const TOOL_EXTENSIONS: Record<string, readonly string[]> = {
+  semgrep: [".go", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".py", ".java", ".kt", ".rb", ".php", ".cs", ".c", ".h", ".cpp", ".cc", ".hpp", ".rs", ".swift", ".scala", ".tf", ".dockerfile"],
+  gosec: [".go"],
+  bandit: [".py"],
+};
+
+/**
+ * Case-insensitive base-name patterns (exact, or a trailing `.*`) each tool also analyses, for files with no telling
+ * extension: a plain `Dockerfile` or `Dockerfile.dev`. The `.dockerfile` extension stays in TOOL_EXTENSIONS.
+ */
+export const TOOL_BASENAMES: Record<string, readonly string[]> = {
+  semgrep: ["dockerfile", "dockerfile.*"],
+};
+
+/** Which of the tools that ran apply to this file, by extension or base name. Unknown tools cover nothing. */
+export function toolsCovering(ran: string[], file: string): string[] {
+  const m = /\.[^./\\]+$/.exec(file);
+  const ext = m ? m[0].toLowerCase() : "";
+  const base = (file.split(/[\\/]/).pop() ?? "").toLowerCase();
+  return ran.filter((t) => {
+    // Own, array-valued entries only: "constructor" or "__proto__" in a hand-edited crosscheck.json must not resolve.
+    if (typeof t !== "string") return false;
+    const exts = Object.hasOwn(TOOL_EXTENSIONS, t) ? TOOL_EXTENSIONS[t] : undefined;
+    if (Array.isArray(exts) && exts.includes(ext)) return true;
+    const names = Object.hasOwn(TOOL_BASENAMES, t) ? TOOL_BASENAMES[t] : undefined;
+    return Array.isArray(names) && names.some((p) => (p.endsWith(".*") ? base.startsWith(p.slice(0, -1)) && base.length > p.length - 1 : base === p));
+  });
+}
+
+/** Current git HEAD of the repo via the safe runGit, or null when it is not a git repo or git is unavailable. */
+export function currentHead(root: string): string | null {
+  try {
+    return runGit(root, ["rev-parse", "HEAD"]).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Stamp a result with the repo HEAD and an ISO timestamp. */
+export function stampCrosscheck(root: string, r: CrosscheckResult): CrosscheckResult {
+  return { ...r, head: currentHead(root), at: new Date().toISOString() };
 }
 
 const rel = (root: string, p: string) => {
@@ -107,7 +159,7 @@ export function runTools(root: string, opts: { semgrepConfig?: string; timeoutMs
       res.skipped[name] = `could not parse output (exit ${p.status}): ${(p.stderr || p.stdout).slice(0, 200).trim()}`;
     }
   }
-  return res;
+  return stampCrosscheck(root, res);
 }
 
 /** Hits on the same file within `window` lines of the finding. */

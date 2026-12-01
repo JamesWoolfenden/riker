@@ -27,8 +27,21 @@ export async function processDraft(repoRoot: string, draftPath: string, opts: { 
   } catch (e) {
     throw new Error(`could not read draft ${draftPath}: ${(e as Error).message}`);
   }
-  const list: unknown[] = Array.isArray(draft) ? draft : ((draft as { findings?: unknown[] })?.findings ?? []);
-  const narrative = Array.isArray(draft) ? "" : String((draft as { narrative?: unknown })?.narrative ?? "");
+  const bad = (why: string) => new Error(`draft ${draftPath}: ${why}`);
+  if (typeof draft !== "object" || draft === null) throw bad("top level must be a JSON object or an array of findings");
+  let list: unknown[];
+  let narrative = "";
+  if (Array.isArray(draft)) {
+    list = draft;
+  } else {
+    const d = draft as { findings?: unknown; narrative?: unknown; previous?: unknown };
+    if (d.findings !== undefined && !Array.isArray(d.findings)) throw bad('"findings" must be an array');
+    if (d.narrative !== undefined && typeof d.narrative !== "string") throw bad('"narrative" must be a string');
+    // null is tolerated as "no previous" (a model may emit it on a first review); other non-arrays are an error.
+    if (d.previous !== undefined && d.previous !== null && !Array.isArray(d.previous)) throw bad('"previous" must be an array');
+    list = d.findings ?? [];
+    narrative = d.narrative ?? "";
+  }
 
   const store = new FindingStore(repoRoot, outDir, opts.title);
   store.setNarrative(narrative);
@@ -58,7 +71,7 @@ export async function processDraft(repoRoot: string, draftPath: string, opts: { 
   // Reconcile against the last fully accepted review (baseline.json).
   const baseline = await readBaseline(outDir);
   const declared = Array.isArray((draft as { previous?: unknown })?.previous) ? ((draft as { previous: unknown[] }).previous) : [];
-  const { previous, unreconciled, errors: previousErrors } = reconcile(baseline, declared, store.findings);
+  const { previous, unreconciled, errors: previousErrors } = reconcile(baseline, declared, store.findings, join(outDir, "baseline.json"));
   store.setPrevious(previous);
 
   const jsonPath = await store.writeJson();
@@ -88,12 +101,12 @@ async function readBaseline(outDir: string): Promise<Finding[] | undefined> {
 
 const norm = (s: string) => s.replace(/\s+/g, " ").trim();
 
-function reconcile(baseline: Finding[] | undefined, declared: unknown[], current: Finding[]) {
+function reconcile(baseline: Finding[] | undefined, declared: unknown[], current: Finding[], baselinePath: string) {
   const previous: PreviousOutcome[] = [];
   const unreconciled: DraftResult["unreconciled"] = [];
   const errors: string[] = [];
   if (!baseline) {
-    if (declared.length) errors.push("previous: draft lists previous findings but there is no .security-review/baseline.json");
+    if (declared.length) errors.push(`previous: draft lists previous findings but there is no ${baselinePath}`);
     return { previous, unreconciled, errors };
   }
   const byTitle = new Map<string, { status?: unknown; note?: unknown }>();

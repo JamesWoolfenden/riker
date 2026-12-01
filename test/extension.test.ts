@@ -48,3 +48,13 @@ test("handleFinish writes both files and returns their paths", async () => {
   assert.equal(j.narrative, "covered main.go");
   assert.ok((await readFile(join(root, ".security-review", "report.md"), "utf8")).includes("Command injection"));
 });
+
+test("a finding reported after finish_review is rejected with a clear error and not stored", async () => {
+  const root = await repo();
+  const s = new FindingStore(root);
+  await handleFinish(s, "done");
+  const r = await handleReportFinding(s, good);
+  assert.equal(r.isError, true);
+  assert.ok(/finished/i.test(r.text));
+  assert.equal(s.findings.length, 0);
+});

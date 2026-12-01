@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { computeMetrics, processRetro, validateProposals } from "../src/retro.ts";
@@ -79,6 +79,30 @@ test("processRetro writes metrics and a report that lists accepted proposals", a
   assert.equal(r.accepted.length, 1);
   const md = await (await import("node:fs/promises")).readFile(r.mdPath, "utf8");
   assert.ok(md.includes("Add a staleness check.") && md.includes("| qa | 2 |"));
+});
+
+test("persona names like __proto__ and constructor are recorded as plain keys without touching Object.prototype", async () => {
+  const { root, dir, personas } = await setup();
+  const mk = (id: string, persona: string) => ({ id, persona, finding: finding("T", "high"), replies: [], state: "agreed" });
+  const threads = [mk("__proto__:T", "__proto__"), mk("constructor:T", "constructor"), mk("toString:T", "toString")];
+  await writeFile(join(dir, "board.json"), JSON.stringify({ threads, rejected: [{ author: "__proto__", index: 0, errors: ["e"] }] }));
+  for (const p of ["__proto__", "constructor", "toString"]) await mkdir(join(dir, p, "history", "h1"), { recursive: true });
+  const m = await computeMetrics(dir);
+  for (const p of ["__proto__", "constructor", "toString"]) {
+    assert.ok(Object.hasOwn(m.personas, p) || Object.getOwnPropertyDescriptor(m.personas, p), p);
+    assert.equal(m.personas[p].findings, 1, p);
+    assert.equal(m.personas[p].bySeverity.high, 1, p);
+    assert.equal(m.personas[p].reruns, 1, p);
+  }
+  assert.equal(m.personas["__proto__"].rejectedPosts, 1);
+  assert.equal(({} as any).polluted, undefined);
+  assert.equal(({} as any).findings, undefined);
+  assert.equal(Object.getPrototypeOf({}), Object.prototype);
+  const r = await processRetro(dir, personas);
+  const written = JSON.parse(await readFile(r.metricsPath, "utf8"));
+  assert.equal(Object.getOwnPropertyDescriptor(written.personas, "__proto__")?.value?.findings, 1);
+  assert.equal(written.personas.constructor.findings, 1);
+  void root;
 });
 
 test("folders with no board activity are not counted as personas", async () => {

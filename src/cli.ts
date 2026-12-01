@@ -2,7 +2,8 @@ import { resolve, join } from "node:path";
 import { processDraft } from "./draft.ts";
 import { processBoard, needsRuling } from "./board.ts";
 import { processRetro } from "./retro.ts";
-import { checkTree, describeDiff, saveSnapshot } from "./tree.ts";
+import { access } from "node:fs/promises";
+import { checkTree, describeDiff, saveSnapshot, snapshotPath, loadSnapshot } from "./tree.ts";
 import { processTasks } from "./tasks.ts";
 import { runTools, saveCrosscheck } from "./crosscheck.ts";
 
@@ -77,9 +78,19 @@ async function tree(repoRoot: string, filesOnly: boolean): Promise<number> {
   return 1;
 }
 
+const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
+
 async function board(repoRoot: string, trustGone: boolean): Promise<number> {
   const root0 = resolve(repoRoot);
-  const treeDiff = await checkTree(root0, join(root0, ".reviews")).catch(() => undefined);
+  const reviews0 = join(root0, ".reviews");
+  const treeDiff = await checkTree(root0, reviews0).catch((e: unknown) => {
+    console.log(`WARNING: the tree check failed (${oneLine(e instanceof Error ? e.message : String(e))}), so staleness cannot be judged`);
+    return undefined;
+  });
+  // loadSnapshot reads an unparsable snapshot.json as "no snapshot"; a file that exists but yields nothing is a failure, a missing file is normal
+  if (!treeDiff && (await access(snapshotPath(reviews0)).then(() => true, () => false)) && !(await loadSnapshot(reviews0))) {
+    console.log("WARNING: the tree check failed (snapshot.json exists but is not a readable snapshot), so staleness cannot be judged");
+  }
   if (treeDiff && (treeDiff.headChanged || treeDiff.all.length > 0)) {
     console.log("WARNING: the tree changed since the snapshot, so findings may be stale:");
     for (const l of describeDiff(treeDiff)) console.log(`  ${l}`);

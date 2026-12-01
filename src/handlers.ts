@@ -7,6 +7,12 @@ export interface ToolOutcome {
 }
 
 export async function handleReportFinding(store: FindingStore, input: unknown): Promise<ToolOutcome> {
+  if (store.finished) {
+    return {
+      isError: true,
+      text: "The review is already finished and its files are written; this finding was not recorded. Report findings before calling finish_review.",
+    };
+  }
   const v = await validateFinding(input, store.repoRoot);
   if (!v.ok) {
     return {
@@ -27,5 +33,6 @@ export async function handleFinish(store: FindingStore, narrative: string): Prom
   store.setNarrative(narrative);
   const json = await store.writeJson();
   const md = await store.writeReport();
+  store.markFinished();
   return { isError: false, text: `review finished: ${store.findings.length} finding(s)\n${json}\n${md}` };
 }

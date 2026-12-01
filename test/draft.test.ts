@@ -140,3 +140,77 @@ test("two findings with the same title at different places: the second is reject
   assert.equal(r.rejected[0].index, 1);
   assert.ok(r.rejected[0].errors.some((e) => e.includes("already used by another finding in this draft")));
 });
+
+const malformedTopLevel: [string, unknown][] = [
+  ["a number", 42],
+  ["a string", "hello"],
+  ["null", null],
+  ["a boolean", true],
+  ["findings is a string", { findings: "x" }],
+  ["findings is an object", { findings: {} }],
+  ["findings is a number", { findings: 5 }],
+  ["findings is null", { findings: null }],
+  ["narrative is a number", { findings: [], narrative: 5 }],
+  ["narrative is an object", { findings: [], narrative: {} }],
+  ["narrative is an array", { findings: [], narrative: ["a"] }],
+  ["previous is a string", { findings: [], previous: "x" }],
+  ["previous is an object", { findings: [], previous: {} }],
+];
+
+for (const [name, draft] of malformedTopLevel) {
+  test(`malformed draft shape (${name}) throws a clear error naming the draft, not a TypeError`, async () => {
+    const { root, p } = await setup(draft as unknown);
+    await assert.rejects(
+      () => processDraft(root, p),
+      (e: unknown) => {
+        assert.ok(e instanceof Error);
+        assert.ok(!(e instanceof TypeError), `got a TypeError: ${(e as Error).message}`);
+        assert.ok(e.message.includes(p), `message does not name the draft: ${e.message}`);
+        return true;
+      },
+    );
+  });
+}
+
+const malformedEntries: [string, unknown][] = [
+  ["null", null],
+  ["a number", 42],
+  ["a string", "s"],
+  ["an array", [good]],
+  ["an empty object", {}],
+  ["a wrong-typed field", { ...good, line: "12" }],
+];
+
+for (const [name, entry] of malformedEntries) {
+  test(`malformed finding entry (${name}) is a per-entry rejection with its index`, async () => {
+    const { root, p } = await setup({ findings: [good, entry], narrative: "" });
+    const r = await processDraft(root, p);
+    assert.equal(r.accepted, 1);
+    assert.equal(r.rejected.length, 1);
+    assert.equal(r.rejected[0].index, 1);
+    assert.ok(r.rejected[0].errors.length > 0);
+  });
+}
+
+test("the missing-baseline message names the outDir in use in persona mode, not .security-review", async () => {
+  const { root, p } = await setup({ findings: [], previous: [{ title: "x", status: "fixed" }] });
+  const outDir = join(root, ".reviews", "developer");
+  const r = await processDraft(root, p, { outDir });
+  const msg = r.previousErrors.join("\n");
+  assert.ok(msg.includes(join(outDir, "baseline.json")), msg);
+  assert.ok(!msg.includes(".security-review"), msg);
+});
+
+test("the missing-baseline message still names .security-review in the default mode", async () => {
+  const { root, p } = await setup({ findings: [], previous: [{ title: "x", status: "fixed" }] });
+  const r = await processDraft(root, p);
+  assert.ok(r.previousErrors.join("\n").includes(".security-review"));
+});
+
+test('"previous": null is treated like a missing previous, not an error', async () => {
+  const { root, p } = await setup({ findings: [good], narrative: "x", previous: null });
+  const r = await processDraft(root, p);
+  assert.equal(r.accepted, 1);
+  assert.equal(r.previous.length, 0);
+  assert.equal(r.previousErrors.length, 0);
+});
