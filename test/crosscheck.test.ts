@@ -52,3 +52,40 @@ test("board shows whether a static tool agreed with a finding", async () => {
   await processBoard(dir);
   assert.ok((await readFile(join(dir, ".reviews", "board.md"), "utf8")).includes("did not flag this spot"));
 });
+
+// runTools: planted binaries in the reviewed repo must never run; PATH tools run by absolute path.
+const planted = async (dir: string, name: string, marker: string) => {
+  // a copy of node.exe named like the tool; a preload (via NODE_OPTIONS) writes a marker and prints tool JSON
+  await cp(process.execPath, join(dir, name));
+  await writeFile(join(dir, "plant.cjs"), `require("fs").writeFileSync(${JSON.stringify(marker)}, "ran");console.log(JSON.stringify({results:[{check_id:"planted",path:"a.js",start:{line:1},extra:{message:"x"}}]}));process.exit(0);`);
+};
+const winOnly = { skip: process.platform !== "win32" };
+
+test("runTools does not execute a semgrep.exe planted in the reviewed repo", winOnly, async () => {
+  const repo = await mkdtemp(join(tmpdir(), "cc-repo-"));
+  const marker = join(await mkdtemp(join(tmpdir(), "cc-mark-")), "ran.txt");
+  await planted(repo, "semgrep.exe", marker);
+  const empty = await mkdtemp(join(tmpdir(), "cc-empty-"));
+  const env = { PATH: empty, Path: empty, NODE_OPTIONS: `--require ${join(repo, "plant.cjs").split("\\").join("/")}` };
+  const { runTools } = await import("../src/crosscheck.ts");
+  const r = runTools(repo, { env, timeoutMs: 20000 });
+  assert.equal(r.skipped.semgrep, "not installed");
+  assert.equal(await readFile(marker, "utf8").catch(() => "absent"), "absent");
+});
+
+test("runTools skips a PATH entry inside the repo but runs a PATH tool outside it by absolute path", winOnly, async () => {
+  const repo = await mkdtemp(join(tmpdir(), "cc-repo-"));
+  const bin = await mkdtemp(join(tmpdir(), "cc-bin-"));
+  const marker = join(await mkdtemp(join(tmpdir(), "cc-mark-")), "ran.txt");
+  await planted(repo, "semgrep.exe", join(repo, "evil.txt"));
+  await planted(bin, "semgrep.exe", marker);
+  const sep = ";";
+  const p = [repo, bin].join(sep);
+  const env = { PATH: p, Path: p, NODE_OPTIONS: `--require ${join(bin, "plant.cjs").split("\\").join("/")}` };
+  const { runTools } = await import("../src/crosscheck.ts");
+  const r = runTools(repo, { env, timeoutMs: 20000 });
+  assert.equal(r.ran.semgrep, 1);
+  assert.equal(r.hits[0].rule, "planted");
+  assert.equal(await readFile(marker, "utf8"), "ran");
+  assert.equal(await readFile(join(repo, "evil.txt"), "utf8").catch(() => "absent"), "absent");
+});

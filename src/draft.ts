@@ -75,7 +75,7 @@ async function readBaseline(outDir: string): Promise<Finding[] | undefined> {
   }
 }
 
-const norm = (s: string) => s.replace(/s+/g, " ").trim();
+const norm = (s: string) => s.replace(/\s+/g, " ").trim();
 
 function reconcile(baseline: Finding[] | undefined, declared: unknown[], current: Finding[]) {
   const previous: PreviousOutcome[] = [];

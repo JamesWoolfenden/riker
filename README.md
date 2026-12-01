@@ -56,7 +56,7 @@ git clone https://github.com/JamesWoolfenden/riker
 
 Link each folder in `claude-skills/` into `~/.claude/skills/` (on Windows use a junction: `New-Item -ItemType Junction -Path "$HOME\.claude\skills\sprint-review" -Target "<clone>\claude-skills\sprint-review"`).
 
-**Known limitation:** the skills call the validator at `C:/code/riker/src/cli.ts`, so for now the clone has to live at `C:deiker`. Making that path configurable is on the list.
+**Known limitation:** the skills call the validator at `C:/code/riker/src/cli.ts`, so for now the clone has to live at `C:\code\riker`. The default `--personas` directory of `retro` is pinned to the same path. Making that path configurable is on the list.
 
 `skills/` and `src/extension.ts` hold an older variant for the pi coding agent (`@earendil-works/pi-coding-agent` on npm), which uses `report_finding` tools instead of a draft file. See `docs/pi-notes.md`.
 

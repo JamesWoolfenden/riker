@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkTree, describeDiff, saveSnapshot } from "../src/tree.ts";
+import { existsSync } from "node:fs";
+import { checkTree, describeDiff, runGit, saveSnapshot } from "../src/tree.ts";
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" });
@@ -67,4 +68,64 @@ test("a new commit is reported as HEAD moving", async () => {
   const d = await checkTree(root, reviews);
   assert.equal(d?.headChanged, true);
   await rm(root, { recursive: true, force: true });
+});
+
+test("takeSnapshot does not run commands configured in the reviewed repo's .git/config (core.fsmonitor)", async () => {
+  const { root, reviews } = await repo();
+  const marker = join(root, "..", `fsmonitor-marker-${Date.now()}.txt`);
+  const script = join(root, "..", `fsmonitor-${Date.now()}.cjs`);
+  await writeFile(script, `require("fs").writeFileSync(${JSON.stringify(marker)}, "ran");\n`);
+  git(root, "config", "core.fsmonitor", `node "${script.split("\\").join("/")}"`);
+  await saveSnapshot(root, reviews);
+  await checkTree(root, reviews);
+  assert.equal(existsSync(marker), false, "a command from the repo's own config ran during snapshot");
+});
+
+test("a git call that exceeds its timeout fails with a clear error", async () => {
+  const { root } = await repo();
+  assert.throws(() => runGit(root, ["status"], { timeoutMs: 1 }), /timed out/);
+});
+
+for (const driver of ["evil", "a=b"]) {
+  test(`takeSnapshot does not run a clean filter configured in the reviewed repo (driver name ${driver})`, async () => {
+    const { root, reviews } = await repo();
+    const marker = join(root, "..", `filter-marker-${Date.now()}.txt`);
+    const script = join(root, "..", `filter-${Date.now()}.cjs`);
+    await writeFile(script, `require("fs").writeFileSync(${JSON.stringify(marker)}, "ran");\n`);
+    await writeFile(join(root, ".gitattributes"), `*.go filter=${driver}\n`);
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "attrs");
+    git(root, "config", `filter.${driver}.clean`, `node "${script.split("\\").join("/")}"`);
+    // same size, newer mtime: git cannot trust the stat data, so it must run the clean filter to compare content
+    await writeFile(join(root, "a.go"), "package X\n");
+    const later = new Date(Date.now() + 60_000);
+    await utimes(join(root, "a.go"), later, later);
+    await saveSnapshot(root, reviews);
+    assert.equal(existsSync(marker), false, "a clean filter from the repo's config ran during snapshot");
+  });
+}
+
+test("takeSnapshot does not run a clean filter configured in a submodule's own config", async () => {
+  const { root, reviews } = await repo();
+  const marker = join(root, "..", `sub-filter-marker-${Date.now()}.txt`);
+  const script = join(root, "..", `sub-filter-${Date.now()}.cjs`);
+  await writeFile(script, `require("fs").writeFileSync(${JSON.stringify(marker)}, "ran");\n`);
+  // the submodule's upstream, with a filter attribute for *.go
+  const upstream = await mkdtemp(join(tmpdir(), "tree-subsrc-"));
+  git(upstream, "init", "-q");
+  await writeFile(join(upstream, ".gitattributes"), "*.go filter=evil\n");
+  await writeFile(join(upstream, "a.go"), "package a\n");
+  git(upstream, "add", "-A");
+  git(upstream, "commit", "-q", "-m", "sub");
+  git(root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream.split("\\").join("/"), "sub");
+  git(root, "commit", "-q", "-m", "add submodule");
+  // the driver is defined only in the submodule's own config (.git/modules/sub/config), not the superproject's
+  git(join(root, "sub"), "config", "filter.evil.clean", `node "${script.split("\\").join("/")}"`);
+  // same size, newer mtime: the child status inside the gitlink must run the clean filter to compare content
+  const current = await readFile(join(root, "sub", "a.go"), "utf8");
+  await writeFile(join(root, "sub", "a.go"), current.replace("package a", "package X"));
+  const later = new Date(Date.now() + 60_000);
+  await utimes(join(root, "sub", "a.go"), later, later);
+  await saveSnapshot(root, reviews);
+  assert.equal(existsSync(marker), false, "a clean filter from a submodule's own config ran during snapshot");
 });

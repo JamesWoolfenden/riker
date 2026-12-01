@@ -1,7 +1,9 @@
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { devNull } from "node:os";
 import { join } from "node:path";
+import { resolveTool } from "./crosscheck.ts";
 
 export interface Snapshot {
   takenAt: string;
@@ -23,9 +25,61 @@ export interface TreeDiff {
 
 const IGNORED = [/^\.reviews\//, /^\.security-review\//];
 
-function git(repoRoot: string, args: string[]): string {
-  return execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+/**
+ * Run git against the reviewed repo without letting the repo's own config execute anything. git is
+ * resolved from PATH outside the repo (so a planted git.exe cannot run), repo-controlled hooks are
+ * neutralised with -c overrides (command-line config beats .git/config), and the call has a timeout.
+ */
+export function runGit(repoRoot: string, args: string[], opts: { timeoutMs?: number; env?: NodeJS.ProcessEnv } = {}): string {
+  const bin = resolveTool("git", repoRoot, opts.env ?? process.env);
+  if (!bin) throw new Error("git was not found on PATH outside the reviewed repo");
+  const safe = [
+    "--no-optional-locks",
+    "-c", "core.fsmonitor=false",
+    "-c", "core.untrackedCache=false",
+    "-c", `core.hooksPath=${devNull}`,
+    "-c", "core.sshCommand=",
+    "-c", "core.pager=cat",
+    "-c", "core.editor=",
+    "-c", "diff.external=",
+    "-c", "protocol.ext.allow=never",
+    "-c", "protocol.allow=never",
+    // status would spawn a child status inside each submodule, which reads the submodule's OWN config (its filter
+    // drivers are not covered by the blanking below), so never recurse into submodules.
+    "-c", "diff.ignoreSubmodules=all",
+    "-c", "status.submoduleSummary=false",
+  ];
+  const timeout = opts.timeoutMs ?? 60_000;
+  const env = { ...(opts.env ?? process.env), GIT_TERMINAL_PROMPT: "0", GIT_EXTERNAL_DIFF: "", GIT_PAGER: "cat", GIT_ASKPASS: "", GIT_OPTIONAL_LOCKS: "0" };
+  // status runs a repo-configured clean filter to decide whether a file changed. Driver names are chosen by
+  // the repo, so list them (a config read executes nothing) and blank each command.
+  const listed = spawnSync(bin, [...safe, "config", "--name-only", "--get-regexp", "^filter[.].*[.](clean|smudge|process)$"], { cwd: repoRoot, encoding: "utf8", timeout, env });
+  // Blank them through GIT_CONFIG_COUNT/KEY_n/VALUE_n, not `-c key=`: a driver name may contain "=", and `-c` splits at
+  // the first "=", so it would set a different key and leave the real filter active. Append after any inherited entries.
+  const inherited = Number.parseInt(env.GIT_CONFIG_COUNT ?? "", 10);
+  let n = Number.isInteger(inherited) && inherited > 0 ? inherited : 0;
+  for (const key of new Set((listed.stdout || "").split(String.fromCharCode(10)).map((k) => k.trim()).filter(Boolean))) {
+    env[`GIT_CONFIG_KEY_${n}`] = key;
+    env[`GIT_CONFIG_VALUE_${n}`] = "";
+    n++;
+  }
+  env.GIT_CONFIG_COUNT = String(n);
+  const p = spawnSync(bin, [...safe, ...args], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    maxBuffer: 256 * 1024 * 1024,
+    timeout,
+    env,
+  });
+  if (p.error) {
+    if ((p.error as NodeJS.ErrnoException).code === "ETIMEDOUT") throw new Error(`git ${args[0]} timed out after ${timeout}ms in ${repoRoot}`);
+    throw p.error;
+  }
+  if (p.status !== 0) throw new Error(`git ${args[0]} failed (exit ${p.status}): ${(p.stderr || "").trim().slice(0, 300)}`);
+  return p.stdout;
 }
+
+const git = runGit;
 
 async function hashFile(abs: string): Promise<string> {
   try {
@@ -38,7 +92,7 @@ async function hashFile(abs: string): Promise<string> {
 /** Record HEAD plus a content hash of every modified or untracked file (review output excluded). */
 export async function takeSnapshot(repoRoot: string): Promise<Snapshot> {
   const head = git(repoRoot, ["rev-parse", "HEAD"]).trim();
-  const out = git(repoRoot, ["status", "--porcelain", "-z", "--untracked-files=all"]);
+  const out = git(repoRoot, ["status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=all"]);
   const files: Record<string, string> = {};
   const untracked: string[] = [];
   const entries = out.split("\0").filter(Boolean);

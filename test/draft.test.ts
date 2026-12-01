@@ -105,3 +105,27 @@ test("marking a finding fixed while its evidence is still reported is an error",
   const r = await processDraft(root, p);
   assert.ok(r.previousErrors.some((e) => e.includes("marked fixed")));
 });
+
+test("reconcile treats evidence differing only by whitespace as the same finding", async () => {
+  const { root, p } = await setup({ findings: [good], narrative: "first" });
+  await processDraft(root, p);
+  const spaced = { ...good, evidence: 'exec.Command("sh",   "-c",\t userInput)' };
+  await writeFile(p, JSON.stringify({ findings: [spaced], narrative: "second" }));
+  const r = await processDraft(root, p);
+  assert.equal(r.rejected.length, 0);
+  assert.equal(r.unreconciled.length, 0);
+  assert.equal(r.previous[0].status, "still-present");
+});
+
+test("reconcile does not treat evidence differing by the letter s as the same finding", async () => {
+  const { root, p } = await setup({ findings: [], narrative: "x" });
+  await writeFile(join(root, "t.txt"), "pass\n");
+  const a = { ...good, file: "t.txt", line: 1, evidence: "pass" };
+  await writeFile(p, JSON.stringify({ findings: [a], narrative: "first" }));
+  assert.equal((await processDraft(root, p)).rejected.length, 0);
+  const b = { ...a, evidence: "pa" };
+  await writeFile(p, JSON.stringify({ findings: [b], narrative: "second" }));
+  const r = await processDraft(root, p);
+  assert.equal(r.rejected.length, 0);
+  assert.equal(r.unreconciled.length, 1);
+});

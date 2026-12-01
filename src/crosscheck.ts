@@ -1,6 +1,8 @@
 import { spawnSync } from "node:child_process";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { join, relative, resolve, isAbsolute } from "node:path";
+import { tmpdir } from "node:os";
+import { delimiter, join, relative, resolve, isAbsolute, sep } from "node:path";
 
 /** One issue reported by a static analysis tool, normalised. */
 export interface ToolHit {
@@ -51,12 +53,48 @@ const commands: Record<string, (root: string, semgrepConfig: string) => string[]
   bandit: (root) => ["bandit", "-r", "-f", "json", "-q", root],
 };
 
+const real = (p: string) => { try { return realpathSync(p); } catch { return resolve(p); } };
+const isInside = (root: string, p: string) => {
+  const win = process.platform === "win32";
+  const a = win ? real(root).toLowerCase() : real(root);
+  const b = win ? real(p).toLowerCase() : real(p);
+  return b === a || b.startsWith(a.endsWith(sep) ? a : a + sep);
+};
+
+/**
+ * Find a tool on PATH as an absolute path, never inside the reviewed repo. Relative and empty PATH
+ * entries are ignored (they mean the cwd, which is the repo). On Windows only .exe/.com are
+ * considered: libuv would otherwise search the child cwd first, and .cmd/.bat cannot be spawned safely.
+ */
+export function resolveTool(name: string, root: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const pathVar = env.PATH ?? env.Path ?? Object.entries(env).find(([k]) => k.toLowerCase() === "path")?.[1] ?? "";
+  const exts = process.platform === "win32" ? [".exe", ".com"] : [""];
+  for (const dir of pathVar.split(delimiter)) {
+    if (!dir || !isAbsolute(dir) || isInside(root, dir)) continue;
+    for (const ext of exts) {
+      const cand = join(dir, name + ext);
+      try {
+        if (existsSync(cand) && statSync(cand).isFile() && !isInside(root, cand)) return cand;
+      } catch { /* unreadable entry */ }
+    }
+  }
+  return undefined;
+}
+
 /** Run every installed tool that applies. Exit codes are ignored: these tools exit 1 when they find issues. */
-export function runTools(root: string, opts: { semgrepConfig?: string; timeoutMs?: number } = {}): CrosscheckResult {
+export function runTools(root: string, opts: { semgrepConfig?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv } = {}): CrosscheckResult {
   const res: CrosscheckResult = { ran: {}, skipped: {}, hits: [] };
   for (const name of Object.keys(commands)) {
     const [bin, ...args] = commands[name](root, opts.semgrepConfig ?? "auto");
-    const p = spawnSync(bin, args, { cwd: root, encoding: "utf8", timeout: opts.timeoutMs ?? 300_000, maxBuffer: 256 * 1024 * 1024 });
+    const abs = resolveTool(bin, root, opts.env ?? process.env);
+    if (!abs) {
+      res.skipped[name] = "not installed";
+      continue;
+    }
+    // semgrep and bandit take the repo as an argument, so they run from a neutral cwd. gosec needs the
+    // module dir as cwd for ./...; its binary is still resolved outside the repo and spawned by absolute path.
+    const cwd = name === "gosec" ? root : tmpdir();
+    const p = spawnSync(abs, args, { cwd, env: opts.env ? { ...process.env, ...opts.env } : process.env, encoding: "utf8", timeout: opts.timeoutMs ?? 300_000, maxBuffer: 256 * 1024 * 1024 });
     if (p.error) {
       res.skipped[name] = (p.error as NodeJS.ErrnoException).code === "ENOENT" ? "not installed" : p.error.message;
       continue;
