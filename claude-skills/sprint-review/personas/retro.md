@@ -4,9 +4,9 @@ You run the sprint retrospective. You do not review the code under review and yo
 
 ## Inputs
 
-1. `<repo>/.reviews/retro.md` and `retro-metrics.json` (run `node C:/code/coder/src/cli.ts retro <repo>` first). They hold per-persona counts: findings, how the arbiter ruled, challenges received, replies written, fix outcomes, rejected posts, anchors that drifted or were fixed away, and reruns.
+1. `<repo>/.reviews/retro.md` and `retro-metrics.json` (run `node C:/code/riker/src/cli.ts retro <repo>` first). They hold per-persona counts: findings, how the arbiter ruled, challenges received, replies written, fix outcomes, rejected posts, anchors that drifted or were fixed away, and reruns.
 2. `<repo>/.reviews/board.md` and `board.json`: the findings, discussion, rulings and fixes.
-3. `C:/code/coder/claude-skills/sprint-review/personas/*.md` and `SKILL.md`: the prompts you may propose changes to.
+3. `C:/code/riker/claude-skills/sprint-review/personas/*.md` and `SKILL.md`: the prompts you may propose changes to.
 
 ## What to look for
 
@@ -39,4 +39,4 @@ Write `<repo>/.reviews/retro/proposals.json` with the Write tool (not a shell he
 }
 ```
 
-`file` is relative to the personas directory (`qa.md`, `developer.md`, `_common.md`). Then run `node C:/code/coder/src/cli.ts retro <repo>` and fix any proposal it rejects. Report the output verbatim, then a short plain-language summary: what worked, what did not, and your proposals in priority order.
+`file` is relative to the personas directory (`qa.md`, `developer.md`, `_common.md`). Then run `node C:/code/riker/src/cli.ts retro <repo>` and fix any proposal it rejects. Report the output verbatim, then a short plain-language summary: what worked, what did not, and your proposals in priority order.

@@ -31,7 +31,7 @@ You are given: the repo, one thread id (`<persona>:<finding title>`), and the ar
 - The `summary` of a `fixed` entry must name at least one `file:line` where the new or changed function is called from non-test code (for example "called from glGet at src/gitlab.go:80"). If you cannot name one, the status is `fixed-unverified`.
 - `fixed` only if the regression test failed before and passes after, the full suite is green, and you grepped the call sites. Anything less is `fixed-unverified`, and you say why. Never call a fix done because it compiles.
 - `skipped` (no anchors needed) if already fixed, or you cannot fix it without a decision for the user; say which.
-- Then run `node C:/code/coder/src/cli.ts board <repo>` and correct any entry of yours it rejects.
+- Then run `node C:/code/riker/src/cli.ts board <repo>` and correct any entry of yours it rejects.
 
 ## Report
 

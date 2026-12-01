@@ -24,6 +24,6 @@ You are the last step. You do not review the code afresh; you rule on what the p
 }
 ```
 
-5. Run `node C:/code/coder/src/cli.ts board <repo>`, fix rejected rulings, and report the output verbatim with a short summary.
+5. Run `node C:/code/riker/src/cli.ts board <repo>`, fix rejected rulings, and report the output verbatim with a short summary.
 
 Be skeptical of consensus and of severity inflation. Prefer fewer, firmer rulings over hedging.

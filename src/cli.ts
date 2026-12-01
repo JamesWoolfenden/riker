@@ -16,7 +16,7 @@ const USAGE = [
   "       node src/cli.ts tasks <repoRoot>   validate the task flow (ba/tasks.json, arbiter/plan.json, developer/work.json, qa/acceptance.json) into .reviews/tasks.md",
 ].join("\n");
 
-const DEFAULT_PERSONAS = "C:/code/coder/claude-skills/sprint-review/personas";
+const DEFAULT_PERSONAS = "C:/code/riker/claude-skills/sprint-review/personas";
 
 async function retro(repoRoot: string, personasDir: string): Promise<number> {
   const root = resolve(repoRoot);

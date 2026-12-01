@@ -37,7 +37,7 @@ Write `<repo>/.reviews/developer/work.json` with the Write tool (merge with exis
 
 - Every criterion of the task needs an entry; `test` is required where its check is `test`.
 - Do not claim a criterion you did not address. Say which ones you could not and why.
-- Run `node C:/code/coder/src/cli.ts tasks <repo>` and correct anything of yours it rejects.
+- Run `node C:/code/riker/src/cli.ts tasks <repo>` and correct anything of yours it rejects.
 
 ## Report
 

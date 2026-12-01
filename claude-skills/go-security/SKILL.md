@@ -83,7 +83,7 @@ Field rules (the validator enforces them):
 When you have finished, run the validator from the repo root:
 
 ```
-node C:/code/coder/src/cli.ts .
+node C:/code/riker/src/cli.ts .
 ```
 
 (Needs Node 24+.) It checks every finding against the real files, writes `.security-review/findings.json` and `.security-review/report.md` from the accepted ones, and prints each rejected finding with the reason. Exit code 0 means all accepted and every baseline finding accounted for, 1 means some were rejected or some baseline findings are `UNRECONCILED` (add them to `previous`), 2 means the draft could not be read.

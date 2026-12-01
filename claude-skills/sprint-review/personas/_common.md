@@ -35,7 +35,7 @@ You are one reviewer on a small team. You are read-only: never edit the code und
 - `evidence` must come from the single line you name. Quote a distinctive part of it, with no consecutive-space runs or backslash escapes you are unsure of.
 - Reading files: read the file first so the line number is right (CRLF files are fine).
 
-5. Run `node C:/code/coder/src/cli.ts <repo> --persona <persona>` from the repo root. If anything is rejected, re-read the file and fix or delete the entry. Never invent evidence. Do not edit `findings.json` or `report.md`.
+5. Run `node C:/code/riker/src/cli.ts <repo> --persona <persona>` from the repo root. If anything is rejected, re-read the file and fix or delete the entry. Never invent evidence. Do not edit `findings.json` or `report.md`.
 6. Finish by reporting the validator output verbatim and a two-line summary.
 
 ## Phase 2: refinement
@@ -58,4 +58,4 @@ You are given the other personas' `findings.json` paths. Read them. For each fin
 - `challenge`: you think it is wrong, overstated, or its fix would cause a problem in your area. `support`: you independently confirmed it. `extend`: you add a consequence or a related gap.
 - Every reply needs an anchor you read yourself. Do not support a finding you have not checked against the code. Agreement without a check is worthless.
 - Do not reply to your own findings. Do not reply to everything: only where you add information. Prefer fewer, sharper replies.
-- Then run `node C:/code/coder/src/cli.ts board <repo>` and fix any of YOUR replies it rejects. Ignore other personas' rejections.
+- Then run `node C:/code/riker/src/cli.ts board <repo>` and fix any of YOUR replies it rejects. Ignore other personas' rejections.
