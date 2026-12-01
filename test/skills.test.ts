@@ -32,8 +32,9 @@ test("orchestrating skills tell the user how many agents will start", () => {
 test("README documents the crosscheck --semgrep-config flag and the network caveat", () => {
   const readme = readFileSync(resolve(import.meta.dirname, "../README.md"), "utf8");
   assert.ok(readme.includes("--semgrep-config"));
-  const para = readme.replace(/\r\n/g, "\n").split(/\n\s*\n|\n(?=\s*[-*] )/).find((p) => p.includes("--semgrep-config"));
-  assert.ok(para, "a paragraph or bullet mentions --semgrep-config");
+  const para = readme.replace(/\r\n/g, "\n").split(/\n\s*\n|\n(?=\s*[-*] )/).find((p) => /^\s*[-*]\s+\*\*Cross-check/.test(p));
+  assert.ok(para, "the Cross-check bullet exists");
+  assert.ok(para.includes("--semgrep-config"), "the Cross-check bullet documents --semgrep-config");
   assert.match(para, /network/i, "the --semgrep-config text must mention the network behaviour of auto");
   assert.match(para, /metrics/i, "the --semgrep-config text must mention usage metrics");
 });

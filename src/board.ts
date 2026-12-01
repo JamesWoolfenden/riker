@@ -188,6 +188,7 @@ export async function processBoard(
   for (const t of (prev?.threads ?? []) as Thread[]) {
     if (t.ruling) known.add(`ruling|${t.id}|${t.ruling.reason}`);
     for (const r of t.replies ?? []) known.add(`reply|${r.author}|${t.id}|${r.kind}|${r.body}`);
+    addFixKeys(known, t);
   }
 
   const checkAnchorField = async (a: any, knownKey?: string): Promise<string[]> => {
@@ -234,8 +235,10 @@ export async function processBoard(
       errors.push("testCommand: a fixed entry needs the command that runs its regression test, so it can be re-run against the pre-fix code");
     }
     if (x?.status !== "skipped") {
-      errors.push(...(await checkAnchorField(x?.anchor)).map((e) => "changed code " + e));
-      errors.push(...(await checkAnchorField(x?.test)).map((e) => "test " + e));
+      // Keyed on the entry as submitted (not on the file's current content), so an unchanged fixes.json entry
+      // survives its anchored code being rewritten later, while an edited or new anchor still needs real evidence.
+      errors.push(...(await checkAnchorField(x?.anchor, fixLedgerKey(x?.target, x?.status, x?.summary, "anchor", x?.anchor))).map((e) => "changed code " + e));
+      errors.push(...(await checkAnchorField(x?.test, fixLedgerKey(x?.target, x?.status, x?.summary, "test", x?.test))).map((e) => "test " + e));
     }
     if (errors.length) rejected.push({ author: "developer", index, errors });
     else {
@@ -332,6 +335,7 @@ export async function processBoard(
   for (const t of list) {
     if (t.ruling) known.add(`ruling|${t.id}|${t.ruling.reason}`);
     for (const r of t.replies) known.add(`reply|${r.author}|${t.id}|${r.kind}|${r.body}`);
+    addFixKeys(known, t);
   }
   await mkdir(reviewsDir, { recursive: true });
   await writeFile(ledgerPath, JSON.stringify([...known].sort(), null, 2) + "\n");
@@ -341,6 +345,17 @@ export async function processBoard(
   await writeFile(jsonPath, JSON.stringify({ threads: list, rejected }, null, 2) + "\n");
   await writeFile(mdPath, renderBoard(list));
   return { threads: list, rejected, jsonPath, mdPath };
+}
+
+const fixLedgerKey = (target: unknown, status: unknown, summary: unknown, part: string, a: any) =>
+  `fix|${target}|${status}|${summary}|${part}|${a?.file}|${a?.evidence}`;
+
+/** Ledger entries for an accepted fix: one per anchor it carries. */
+function addFixKeys(known: Set<string>, t: Thread): void {
+  const fix = t.fix as any;
+  if (!fix) return;
+  if (fix.anchor) known.add(fixLedgerKey(fix.target, fix.status, fix.summary, "anchor", fix.anchor));
+  if (fix.test) known.add(fixLedgerKey(fix.target, fix.status, fix.summary, "test", fix.test));
 }
 
 const one = (s: unknown) => String(s).replace(/\s+/g, " ").replace(/`/g, "'").trim();

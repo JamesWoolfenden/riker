@@ -150,6 +150,77 @@ test("a post accepted earlier stays valid after a fix deletes its evidence; a ne
   assert.equal(r.rejected.length, 1);
 });
 
+async function ledgerFixRoot() {
+  const root = await mkdtemp(join(tmpdir(), "fixledger-"));
+  await cp(fixture, root, { recursive: true });
+  for (const persona of ["reliability", "arbiter", "developer"]) await mkdir(join(root, ".reviews", persona), { recursive: true });
+  const dp = join(root, ".reviews", "reliability", "draft.json");
+  await writeFile(dp, JSON.stringify({ findings: [f], narrative: "n" }));
+  await processDraft(root, dp, { outDir: join(root, ".reviews", "reliability") });
+  await writeFile(join(root, "notes.txt"), "alpha\nthe fixed paragraph v1\nomega\n");
+  const put = (persona: string, name: string, body: unknown) => writeFile(join(root, ".reviews", persona, name), JSON.stringify(body));
+  await put("arbiter", "rulings.json", { rulings: [{ target: "reliability:T1", ruling: "accept", reason: "r" }] });
+  const anchor = { file: "notes.txt", line: 2, evidence: "the fixed paragraph v1" };
+  const fix = { target: "reliability:T1", status: "fixed", summary: "s", testCommand: "go test ./...", anchor, test: { ...anchor } };
+  return { root, put, anchor, fix };
+}
+
+test("an accepted fix keeps its anchors after later work rewrites the anchored line, and its verification stays accepted", async () => {
+  const { root, put, anchor, fix } = await ledgerFixRoot();
+  await put("developer", "fixes.json", { fixes: [fix] });
+  await put("reliability", "replies.json", { replies: [{ target: "reliability:T1", kind: "verified", body: "checked", anchor: { file: "main.go", line: 12, evidence: "exec.Command" } }] });
+  let r = await processBoard(root);
+  assert.equal(r.rejected.length, 0);
+  assert.equal(r.threads[0].state, "verified");
+
+  // Later work rewrites the paragraph: the evidence text is gone.
+  await writeFile(join(root, "notes.txt"), "alpha\nthe fixed paragraph, reworded\nomega\n");
+  r = await processBoard(root);
+  assert.deepEqual(r.rejected, []);
+  assert.equal(r.threads[0].fix?.status, "fixed");
+  assert.equal(r.threads[0].fix?.anchor?.gone, true);
+  assert.equal(r.threads[0].fix?.test?.gone, true);
+  assert.equal(r.threads[0].state, "verified");
+  void anchor;
+});
+
+test("a brand new fix whose evidence does not exist is rejected on a first run", async () => {
+  const { root, put, fix } = await ledgerFixRoot();
+  const bad = { ...fix, anchor: { ...fix.anchor, evidence: "text that is nowhere" } };
+  await put("developer", "fixes.json", { fixes: [bad] });
+  const r = await processBoard(root);
+  assert.equal(r.rejected.length, 1);
+  assert.ok(r.rejected[0].errors.some((e: string) => e.startsWith("changed code ") && e.includes("no longer found")));
+  assert.equal(r.threads[0].fix, undefined);
+});
+
+test("a fix whose target has no accepted ruling is rejected even when the ledger knows the fix", async () => {
+  const { root, put, fix } = await ledgerFixRoot();
+  await put("developer", "fixes.json", { fixes: [fix] });
+  assert.equal((await processBoard(root)).rejected.length, 0);
+  // The ruling goes away and the evidence is gone: the ledger must not resurrect the fix.
+  await put("arbiter", "rulings.json", { rulings: [] });
+  await writeFile(join(root, "notes.txt"), "alpha\nrewritten\nomega\n");
+  const r = await processBoard(root);
+  assert.equal(r.rejected.length, 1);
+  assert.ok(r.rejected[0].errors.some((e: string) => e.includes("only findings the arbiter accepted")));
+  assert.equal(r.threads[0].fix, undefined);
+});
+
+test("--trust-gone still lets a new reply with vanished evidence through, and without it that reply is rejected", async () => {
+  const { root, put } = await ledgerFixRoot();
+  const reply = { target: "reliability:T1", kind: "support", body: "b", anchor: { file: "notes.txt", line: 2, evidence: "not anywhere" } };
+  await put("qa", "replies.json", { replies: [reply] }).catch(async () => {
+    await mkdir(join(root, ".reviews", "qa"), { recursive: true });
+    await put("qa", "replies.json", { replies: [reply] });
+  });
+  let r = await processBoard(root);
+  assert.equal(r.rejected.length, 1);
+  r = await processBoard(root, undefined, { trustGone: true });
+  assert.equal(r.rejected.length, 0);
+  assert.equal(r.threads[0].replies[0].anchor.gone, true);
+});
+
 test("a challenge needs a real counter-trace; silence is uncorroborated, not agreed", async () => {
   const root = await mkdtemp(join(tmpdir(), "counter-"));
   await cp(fixture, root, { recursive: true });
