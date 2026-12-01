@@ -1,7 +1,7 @@
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { resolveAnchor } from "./validate.ts";
-import type { Finding } from "./schema.ts";
+import { resolveAnchor, escapesRoot } from "./validate.ts";
+import { SEVERITIES, CONFIDENCES, type Finding } from "./schema.ts";
 import { hitsNear, crosscheckPath, type ToolHit } from "./crosscheck.ts";
 
 export const REPLY_KINDS = ["challenge", "support", "extend", "verified", "not-fixed"] as const;
@@ -52,6 +52,33 @@ export interface BoardResult {
   rejected: { author: string; index: number; errors: string[] }[];
   jsonPath: string;
   mdPath: string;
+}
+
+const MAX_DEPTH = 20;
+
+/** True when v nests deeper than max levels. Iterative, so a hostile file cannot overflow the stack here. */
+export function nestedTooDeep(v: unknown, max = MAX_DEPTH): boolean {
+  const stack: [unknown, number][] = [[v, 1]];
+  while (stack.length) {
+    const [x, d] = stack.pop()!;
+    if (typeof x !== "object" || x === null) continue;
+    if (d > max) return true;
+    for (const c of Array.isArray(x) ? x : Object.values(x)) stack.push([c, d + 1]);
+  }
+  return false;
+}
+
+/** Type and enum checks mirroring validateFinding (no re-anchoring): the shape the rest of this file relies on. */
+function findingShapeErrors(f: Record<string, any>): string[] {
+  const errors: string[] = [];
+  const nonEmpty = (v: unknown) => typeof v === "string" && v.trim() !== "";
+  for (const k of ["title", "file", "evidence", "fix"]) if (!nonEmpty(f[k])) errors.push(`${k}: required non-empty string`);
+  if (!nonEmpty(f.cwe) && !nonEmpty(f.rule)) errors.push("cwe: required non-empty string (or rule)");
+  if (!SEVERITIES.includes(f.severity)) errors.push(`severity: must be one of ${SEVERITIES.join(", ")}`);
+  if (!CONFIDENCES.includes(f.confidence)) errors.push(`confidence: must be one of ${CONFIDENCES.join(", ")}`);
+  if (typeof f.line !== "number" || !Number.isInteger(f.line) || f.line < 1) errors.push("line: must be a positive integer (1-based)");
+  if (!Array.isArray(f.trace) || f.trace.some((t: unknown) => typeof t !== "string")) errors.push("trace: must be an array of strings");
+  return errors;
 }
 
 const readJson = async (p: string): Promise<any | undefined> => {
@@ -118,7 +145,13 @@ export async function processBoard(
       badFiles.add(`${author}/${file}`);
       return [];
     }
-    return [...v.entries()];
+    // Entries nested too deeply are rejected here, for every persona file, so the board's own
+    // JSON.stringify cannot be pushed over the stack by a hand-edited file.
+    return [...v.entries()].filter(([index, e]) => {
+      if (!nestedTooDeep(e)) return true;
+      rejected.push({ author, index, errors: [`entry is nested more than ${MAX_DEPTH} levels deep`] });
+      return false;
+    });
   };
   const noFinding = (target: unknown) => {
     const t = String(target);
@@ -131,10 +164,13 @@ export async function processBoard(
     const j = await readPersonaJson(persona, persona, "findings.json");
     for (const [index, f] of entriesOf(persona, "findings.json", j, "findings") as [number, Finding][]) {
       if (!isObj(f)) { rejected.push({ author: persona, index, errors: [notObject(f)] }); continue; }
-      if (typeof f.title !== "string" || f.title.trim() === "" || typeof f.file !== "string") {
-        rejected.push({ author: persona, index, errors: ["title and file: a finding needs a string title and a string file"] });
+      const shape = findingShapeErrors(f);
+      if (shape.length) {
+        rejected.push({ author: persona, index, errors: shape });
         continue;
       }
+      // processDraft writes cwe (rule folded in); a hand-edited finding may carry only rule.
+      if (typeof f.cwe !== "string" || f.cwe.trim() === "") f.cwe = String((f as any).rule).trim();
       const id = `${persona}:${f.title}`;
       if (threads.has(id)) {
         rejected.push({ author: persona, index, errors: [`title: "${f.title}" is already used by an earlier finding of ${persona}; the first is kept, give this one a specific title`] });
@@ -234,7 +270,9 @@ export async function processBoard(
         const refs = typeof r?.counter === "string" ? [...r.counter.matchAll(/([\w./\\-]+\.\w+):(\d+)/g)] : [];
         if (refs.length === 0) errors.push("counter: a challenge needs a counter-trace citing at least one file:line");
         const root = resolve(repoRoot);
-        const ownAnchor = t ? resolve(root, t.finding.file) : "";
+        // Windows paths are case-insensitive, so MAIN.GO:12 is the same anchor as main.go:12 there.
+        const norm = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
+        const ownAnchor = t ? norm(resolve(root, t.finding.file)) : "";
         let citesOther = false;
         let outside = false;
         for (const m of refs) {
@@ -242,11 +280,11 @@ export async function processBoard(
           // same whether or not the target exists, so an untrusted agent cannot probe the disk.
           const abs = resolve(root, m[1]);
           const rel = relative(root, abs);
-          if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) { outside = true; continue; }
+          if (rel === "" || escapesRoot(rel)) { outside = true; continue; }
           const lines = await readFile(abs, "utf8").then((s) => s.split(/\r?\n/).length, () => 0);
           if (lines === 0) errors.push(`counter: ${m[1]} does not exist`);
           else if (Number(m[2]) < 1 || Number(m[2]) > lines) errors.push(`counter: ${m[1]}:${m[2]} is outside the file (${lines} lines)`);
-          else if (!(t && abs === ownAnchor && Number(m[2]) === t.finding.line)) citesOther = true;
+          else if (!(t && norm(abs) === ownAnchor && Number(m[2]) === t.finding.line)) citesOther = true;
         }
         if (outside) errors.push("counter: a file:line points outside the repository");
         else if (refs.length > 0 && errors.length === 0 && !citesOther) {
@@ -296,12 +334,12 @@ export async function processBoard(
   return { threads: list, rejected, jsonPath, mdPath };
 }
 
-const one = (s: string) => s.replace(/\s+/g, " ").replace(/`/g, "'").trim();
+const one = (s: unknown) => String(s).replace(/\s+/g, " ").replace(/`/g, "'").trim();
 
-/** Threads the arbiter promised to rule on but has not: every high finding, and every uncorroborated medium or higher. */
+/** Threads the arbiter promised to rule on but has not: every high finding, and every uncorroborated medium or higher. Disputed ones are reported separately as UNRULED. */
 export function needsRuling(threads: Thread[]): Thread[] {
   return threads.filter(
-    (t) => !t.ruling && !t.fix && (t.finding.severity === "high" || t.finding.severity === "critical" || (t.state === "uncorroborated" && t.finding.severity === "medium")),
+    (t) => !t.ruling && !t.fix && t.state !== "disputed-unruled" && (t.finding.severity === "high" || t.finding.severity === "critical" || (t.state === "uncorroborated" && t.finding.severity === "medium")),
   );
 }
 

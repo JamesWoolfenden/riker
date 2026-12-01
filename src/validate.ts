@@ -1,10 +1,15 @@
 import { readFile } from "node:fs/promises";
-import { isAbsolute, relative, resolve } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { CONFIDENCES, SEVERITIES, type Finding } from "./schema.ts";
 
 export type ValidationResult = { ok: true; finding: Finding } | { ok: false; errors: string[] };
 
 const squash = (s: string) => s.replace(/\s+/g, " ").trim();
+
+/** True when a path relative to the repo root leaves it: exactly "..", or starting with "../" (also "..\" on Windows). A name like "..foo.go" is inside. */
+export function escapesRoot(rel: string): boolean {
+  return rel === ".." || rel.startsWith("../") || (sep === "\\" && rel.startsWith("..\\")) || isAbsolute(rel);
+}
 
 /** Check that evidence appears on file:line inside the repo. Returns error strings. */
 export async function checkAnchor(repoRoot: string, label: string, file: string, line: unknown, evidence: string): Promise<string[]> {
@@ -13,7 +18,7 @@ export async function checkAnchor(repoRoot: string, label: string, file: string,
   const root = resolve(repoRoot);
   const abs = resolve(root, file);
   const rel = relative(root, abs);
-  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return [`${label}file: "${file}" is outside the repository`];
+  if (rel === "" || escapesRoot(rel)) return [`${label}file: "${file}" is outside the repository`];
   let text: string;
   try {
     text = await readFile(abs, "utf8");

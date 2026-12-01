@@ -4,7 +4,7 @@ import { cp, mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { processDraft } from "../src/draft.ts";
-import { processBoard } from "../src/board.ts";
+import { processBoard, needsRuling } from "../src/board.ts";
 
 const fixture = resolve(import.meta.dirname, "../fixtures/basic");
 const f = {
@@ -345,6 +345,97 @@ test("two findings with the same title in one findings.json: the first is kept, 
 import { execFileSync, spawnSync } from "node:child_process";
 import { renderBoard } from "../src/board.ts";
 
+// Findings read from a hand-edited or stale findings.json must have the shape the board relies on.
+const goodF = (title: string): Record<string, unknown> => ({
+  title, severity: "low", confidence: "high", cwe: "REL-x", file: "main.go", line: 12, evidence: "e", trace: ["a"], fix: "f",
+});
+const deep = (n: number) => "[".repeat(n) + "]".repeat(n);
+/** JSON text of an object with one extra field nested n arrays deep */
+const withDeep = (o: Record<string, unknown>, n: number) => JSON.stringify(o).slice(0, -1) + `,"x":${deep(n)}}`;
+
+test("board shape: findings with missing or wrong-typed fields are rejected per entry, never crash, and the healthy thread survives (processBoard and CLI)", async () => {
+  const { cwe: _c, ...noCwe } = goodF("NoCwe");
+  const bad: [string, unknown][] = [
+    ["no cwe/severity/line", { title: "Bare", file: "a.txt" }],
+    ["no cwe", noCwe],
+    ["cwe object", { ...goodF("CweObj"), cwe: { a: 1 } }],
+    ["line string", { ...goodF("LineStr"), line: "12" }],
+    ["line zero", { ...goodF("LineZero"), line: 0 }],
+    ["line fraction", { ...goodF("LineFrac"), line: 1.5 }],
+    ["severity number", { ...goodF("SevNum"), severity: 5 }],
+    ["severity unknown", { ...goodF("SevUnk"), severity: "urgent" }],
+    ["confidence unknown", { ...goodF("ConfUnk"), confidence: "sure" }],
+    ["trace not strings", { ...goodF("TraceBad"), trace: [1] }],
+    ["evidence missing", { ...goodF("EvMissing"), evidence: undefined }],
+  ];
+  for (const [label, entry] of bad) {
+    const root = await boardRoot();
+    await writeFile(join(root, ".reviews", "qa", "findings.json"), JSON.stringify({ findings: [entry, goodF("QaOk")] }));
+    let r: Awaited<ReturnType<typeof processBoard>>;
+    try {
+      r = await processBoard(root);
+    } catch (e) {
+      assert.fail(`${label}: processBoard threw ${(e as Error).message}`);
+    }
+    assert.deepEqual(r.rejected.filter((x) => x.author === "qa").map((x) => x.index), [0], label);
+    assert.ok(r.threads.some((t) => t.id === "reliability:T1") && r.threads.some((t) => t.id === "qa:QaOk"), `${label}: healthy threads lost`);
+    const c = runBoard(root);
+    assert.equal(c.code, 1, `${label}: ${c.out}`);
+    assert.ok(c.out.includes("REJECTED qa #0") && !/TypeError|RangeError|\n\s+at /.test(c.out), `${label}: ${c.out}`);
+  }
+});
+
+test("board shape: a finding that uses rule instead of cwe is accepted and renders; renderBoard tolerates missing fields", async () => {
+  const root = await boardRoot();
+  const { cwe: _c, ...ruleOnly } = goodF("RuleOnly");
+  await writeFile(join(root, ".reviews", "qa", "findings.json"), JSON.stringify({ findings: [{ ...ruleOnly, rule: "REL-y" }] }));
+  const r = await processBoard(root);
+  assert.equal(r.rejected.length, 0);
+  assert.ok((await readFile(join(root, ".reviews", "board.md"), "utf8")).includes("REL-y"));
+  assert.doesNotThrow(() => renderBoard([{ id: "x:y", persona: "x", finding: { title: "y" } as never, replies: [], state: "agreed" }]));
+});
+
+test("board shape: a reply challenging a finding that was rejected for missing fields is rejected, not a crash", async () => {
+  const root = await boardRoot();
+  await writeFile(join(root, ".reviews", "qa", "findings.json"), JSON.stringify({ findings: [{ title: "Bare", file: "a.txt" }] }));
+  await writeFile(
+    join(root, ".reviews", "reliability", "replies.json"),
+    JSON.stringify({ replies: [{ target: "qa:Bare", kind: "challenge", body: "b", anchor: { file: "main.go", line: 12, evidence: "exec.Command" }, counter: "crlf.go:5 guards it" }] }),
+  );
+  const r = await processBoard(root);
+  assert.ok(r.rejected.some((x) => x.author === "reliability"));
+  assert.ok(r.threads.some((t) => t.id === "reliability:T1"));
+});
+
+test("board depth: an entry nested too deeply is rejected per entry in findings, replies, rulings and fixes; the board still writes and the CLI exits non-zero without a stack trace", async () => {
+  const anchor = { file: "main.go", line: 12, evidence: "exec.Command" };
+  const cases: [string, string, string, string][] = [
+    ["qa", "findings.json", "findings", withDeep(goodF("Deep"), 5000)],
+    ["qa", "findings.json", "findings", JSON.stringify(goodF("DeepTrace")).replace('"trace":["a"]', `"trace":[${deep(5000)}]`)],
+    ["qa", "replies.json", "replies", withDeep({ target: "reliability:T1", kind: "support", body: "b", anchor }, 5000)],
+    ["qa", "replies.json", "replies", JSON.stringify({ target: "reliability:T1", kind: "support", body: "b", anchor: { ...anchor, y: "@@" } }).replace('"@@"', deep(5000))],
+    ["arbiter", "rulings.json", "rulings", withDeep({ target: "reliability:T1", ruling: "accept", reason: "r" }, 5000)],
+    ["developer", "fixes.json", "fixes", withDeep({ target: "reliability:T1", status: "skipped", summary: "s" }, 5000)],
+  ];
+  for (const [dir, file, field, entry] of cases) {
+    const root = await boardRoot();
+    await mkdir(join(root, ".reviews", dir), { recursive: true });
+    await writeFile(join(root, ".reviews", dir, file), `{"${field}":[${entry}]}`);
+    let r: Awaited<ReturnType<typeof processBoard>>;
+    try {
+      r = await processBoard(root);
+    } catch (e) {
+      assert.fail(`${dir}/${file}: processBoard threw ${(e as Error).message}`);
+    }
+    assert.ok(r.rejected.some((x) => x.author === dir && x.index === 0 && x.errors.some((e) => e.includes("nested"))), `${dir}/${file}: ${JSON.stringify(r.rejected)}`);
+    assert.ok(r.threads.some((t) => t.id === "reliability:T1"), `${dir}/${file}: healthy thread lost`);
+    assert.ok(JSON.parse(await readFile(join(root, ".reviews", "board.json"), "utf8")).threads.length >= 1);
+    const c = runBoard(root);
+    assert.equal(c.code, 1, `${dir}/${file}: ${c.out}`);
+    assert.ok(!/TypeError|RangeError|\n\s+at /.test(c.out), c.out);
+  }
+});
+
 const cli = resolve(import.meta.dirname, "../src/cli.ts");
 const runBoard = (root: string) => {
   const p = spawnSync(process.execPath, [cli, "board", root], { encoding: "utf8" });
@@ -413,5 +504,90 @@ test("uncorroborated state: extend moves to agreed, skipped fix stays ruled, fix
 
   assert.ok(
     renderBoard(r.threads).includes("0 corroborated, 0 uncorroborated (no other persona examined them), 0 ruled, 0 disputed and awaiting a ruling, 1 fixed awaiting verification, 0 verified, 0 reopened."),
+  );
+});
+
+test("counter-trace containment: a legal in-repo file named ..foo.go is inside the repo; ../x, ..\\x and absolute paths stay outside", async () => {
+  const { root, challenge } = await counterRepo("counter-dots-");
+  await writeFile(join(root, "..foo.go"), "a\nb\nc\n");
+  const ok = await challenge("..foo.go:1 guards it");
+  assert.equal(ok.rejected.length, 0, JSON.stringify(ok.rejected));
+  for (const bad of ["../x.txt:1", "..\\x.txt:1", `${root.replace(/\\/g, "/")}/../x.txt:1`]) {
+    const r = await challenge(`crlf.go:5 and ${bad}`);
+    assert.equal(r.rejected.length, 1, bad);
+    assert.ok(r.rejected[0].errors.some((e: string) => /outside the repository/.test(e)), bad);
+  }
+});
+
+test("counter-trace own-anchor comparison ignores case on win32 and ./ or sub/.. spelling everywhere", async (t) => {
+  const { challenge } = await counterRepo("counter-case-");
+  for (const same of ["./main.go:12", "sub/../main.go:12"]) {
+    const r = await challenge(`${same} is only reached after validation`);
+    assert.equal(r.rejected.length, 1, same);
+    assert.ok(r.rejected[0].errors.some((e: string) => /other than the finding/.test(e)), same);
+  }
+  if (process.platform !== "win32") { t.skip("case-insensitive paths only on win32"); return; }
+  const r = await challenge("MAIN.GO:12 is only reached after validation");
+  assert.equal(r.rejected.length, 1);
+  assert.ok(r.rejected[0].errors.some((e: string) => /other than the finding/.test(e)), JSON.stringify(r.rejected));
+});
+
+test("needsRuling: a critical unruled finding needs a ruling; a disputed high is listed once, as UNRULED, never NEEDS-RULING (board, CLI, board.md)", async () => {
+  const mk = (title: string, severity: string) => ({ ...f, title, severity });
+  const crit = await severityRoot([mk("Crit", "critical")]);
+  let r = await processBoard(crit);
+  assert.deepEqual(needsRuling(r.threads).map((t) => t.id), ["reliability:Crit"]);
+  let p = runBoard(crit);
+  assert.equal(p.code, 1, p.out);
+  assert.ok(p.out.includes("NEEDS-RULING reliability:Crit"), p.out);
+
+  const hi = await severityRoot([mk("Hi", "high")]);
+  await writeFile(join(hi, ".reviews", "qa", "replies.json"), JSON.stringify({ replies: [{ target: "reliability:Hi", kind: "challenge", body: "wrong", anchor: { file: "main.go", line: 12, evidence: "exec.Command" }, counter: "crlf.go:5 guards it" }] }));
+  r = await processBoard(hi);
+  assert.equal(r.rejected.length, 0, JSON.stringify(r.rejected));
+  assert.equal(r.threads[0].state, "disputed-unruled");
+  assert.deepEqual(needsRuling(r.threads), []);
+  p = runBoard(hi);
+  assert.equal(p.code, 1, p.out);
+  assert.equal(p.out.split("UNRULED reliability:Hi").length - 1, 1, p.out);
+  assert.ok(!p.out.includes("NEEDS-RULING"), p.out);
+  assert.ok(p.out.includes("0 needs-ruling"), p.out);
+  const md = await readFile(join(hi, ".reviews", "board.md"), "utf8");
+  assert.ok(!md.includes("NEEDS-RULING") && !md.includes("Needs a ruling"), md);
+});
+
+test("summary line: distinct non-zero counts for every state land under the right label", async () => {
+  const counts = { agreed: 1, uncorroborated: 2, ruled: 3, disputed: 4, unverified: 5, verified: 6, reopened: 7 };
+  const titles = (k: keyof typeof counts) => Array.from({ length: counts[k] }, (_, i) => `${k}${i}`);
+  const all = Object.keys(counts).flatMap((k) => titles(k as keyof typeof counts));
+  const root = await severityRoot(all.map((title) => ({ ...f, title, rule: `REL-${title}` })));
+  const anchor = { file: "main.go", line: 12, evidence: "exec.Command" };
+  const id = (t: string) => `reliability:${t}`;
+  const put = (persona: string, name: string, body: unknown) => writeFile(join(root, ".reviews", persona, name), JSON.stringify(body));
+  const accepted = [...titles("ruled"), ...titles("unverified"), ...titles("verified"), ...titles("reopened")];
+  await put("arbiter", "rulings.json", { rulings: accepted.map((t) => ({ target: id(t), ruling: "accept", reason: "yes" })) });
+  const fix = (t: string, status: string) => ({ target: id(t), status, summary: "s", testCommand: "npm test", anchor, test: anchor });
+  await put("developer", "fixes.json", {
+    fixes: [...titles("unverified").map((t) => fix(t, "fixed-unverified")), ...titles("verified").map((t) => fix(t, "fixed")), ...titles("reopened").map((t) => fix(t, "fixed"))],
+  });
+  await put("qa", "replies.json", {
+    replies: [
+      ...titles("agreed").map((t) => ({ target: id(t), kind: "support", body: "yes", anchor })),
+      ...titles("disputed").map((t) => ({ target: id(t), kind: "challenge", body: "wrong", anchor, counter: "crlf.go:5 guards it" })),
+    ],
+  });
+  await put("reliability", "replies.json", {
+    replies: [
+      ...titles("verified").map((t) => ({ target: id(t), kind: "verified", body: "checked", anchor })),
+      ...titles("reopened").map((t) => ({ target: id(t), kind: "not-fixed", body: "still broken", anchor })),
+    ],
+  });
+  const r = await processBoard(root);
+  assert.equal(r.rejected.length, 0, JSON.stringify(r.rejected));
+  assert.ok(
+    renderBoard(r.threads).split("\n").includes(
+      "28 finding(s): 1 corroborated, 2 uncorroborated (no other persona examined them), 3 ruled, 4 disputed and awaiting a ruling, 5 fixed awaiting verification, 6 verified, 7 reopened.",
+    ),
+    renderBoard(r.threads).split("\n")[2],
   );
 });

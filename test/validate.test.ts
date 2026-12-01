@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { resolve } from "node:path";
+import { resolve, join } from "node:path";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { validateFinding } from "../src/validate.ts";
 
 const root = resolve(import.meta.dirname, "../fixtures/basic");
@@ -69,4 +71,15 @@ test("accepts a valid finding in a CRLF file", async () => {
 test("accepts evidence differing only in whitespace", async () => {
   const r = await validateFinding({ ...good, evidence: '  exec.Command("sh",\t"-c",   userInput)  ' }, root);
   assert.equal(r.ok, true);
+});
+
+test("a file named ..foo.go is inside the repo; .., ../x, ..\\x and absolute paths are outside", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "dots-"));
+  await writeFile(join(dir, "..foo.go"), 'exec.Command("sh")\n');
+  const r = await validateFinding({ ...good, file: "..foo.go", line: 1, evidence: "exec.Command" }, dir);
+  assert.ok(r.ok, JSON.stringify(r));
+  for (const file of ["..", "../x.go", "..\\x.go", resolve(dir, "../x.go")]) {
+    const bad = await validateFinding({ ...good, file, line: 1, evidence: "x" }, dir);
+    assert.ok(!bad.ok && bad.errors.some((e) => e.includes("outside the repository")), file);
+  }
 });
