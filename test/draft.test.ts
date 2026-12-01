@@ -129,3 +129,14 @@ test("reconcile does not treat evidence differing by the letter s as the same fi
   assert.equal(r.rejected.length, 0);
   assert.equal(r.unreconciled.length, 1);
 });
+
+test("two findings with the same title at different places: the second is rejected, the first kept", async () => {
+  const second = { ...good, line: 9, evidence: 'fmt.Println("running")' };
+  const { root, p } = await setup({ findings: [good, second], narrative: "" });
+  const r = await processDraft(root, p);
+  assert.equal(r.accepted, 1);
+  assert.equal(r.duplicates, 0);
+  assert.equal(r.rejected.length, 1);
+  assert.equal(r.rejected[0].index, 1);
+  assert.ok(r.rejected[0].errors.some((e) => e.includes("already used by another finding in this draft")));
+});

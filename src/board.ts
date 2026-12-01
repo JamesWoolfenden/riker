@@ -1,5 +1,5 @@
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { resolveAnchor } from "./validate.ts";
 import type { Finding } from "./schema.ts";
 import { hitsNear, crosscheckPath, type ToolHit } from "./crosscheck.ts";
@@ -76,14 +76,73 @@ export async function processBoard(
     .filter((e) => e.isDirectory() && e.name !== "history")
     .map((e) => e.name);
   const threads = new Map<string, Thread>();
+  const rejected: BoardResult["rejected"] = [];
+  // A missing file is fine; a file that exists but is not a JSON object is a rejection
+  // (index -1 marks a file-level problem, as in tasks.ts), never a silent disappearance.
+  const readPersonaJson = async (author: string, dir: string, file: string): Promise<any | undefined> => {
+    const before = rejected.length;
+    const j = await readPersonaJsonRaw(author, dir, file);
+    if (rejected.length > before) badFiles.add(`${author}/${file}`);
+    return j;
+  };
+  const readPersonaJsonRaw = async (author: string, dir: string, file: string): Promise<any | undefined> => {
+    let text: string;
+    try {
+      text = await readFile(join(reviewsDir, dir, file), "utf8");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      rejected.push({ author, index: -1, errors: [`${file}: cannot be read (${(e as Error).message})`] });
+      return undefined;
+    }
+    let j: unknown;
+    try {
+      j = JSON.parse(text);
+    } catch (e) {
+      rejected.push({ author, index: -1, errors: [`${file}: invalid JSON (${(e as Error).message})`] });
+      return undefined;
+    }
+    if (typeof j !== "object" || j === null || Array.isArray(j)) {
+      rejected.push({ author, index: -1, errors: [`${file}: top level must be a JSON object`] });
+      return undefined;
+    }
+    return j;
+  };
+  const isObj = (v: unknown) => typeof v === "object" && v !== null && !Array.isArray(v);
+  const badFiles = new Set<string>();
+  // The named top-level field must be an array when present; anything else is a file-level rejection.
+  const entriesOf = (author: string, file: string, j: any, field: string): [number, any][] => {
+    const v = j?.[field];
+    if (v === undefined) return [];
+    if (!Array.isArray(v)) {
+      rejected.push({ author, index: -1, errors: [`${file}: "${field}" must be an array`] });
+      badFiles.add(`${author}/${file}`);
+      return [];
+    }
+    return [...v.entries()];
+  };
+  const noFinding = (target: unknown) => {
+    const t = String(target);
+    const persona = t.slice(0, Math.max(t.indexOf(":"), 0));
+    const note = badFiles.has(`${persona}/findings.json`) ? ` (note: ${persona}/findings.json was rejected: see the file-level rejection above)` : "";
+    return `target: no finding "${target}"${note}`;
+  };
+  const notObject = (v: unknown) => `entry must be a JSON object, got ${v === null ? "null" : Array.isArray(v) ? "an array" : typeof v}`;
   for (const persona of personas) {
-    const j = await readJson(join(reviewsDir, persona, "findings.json"));
-    for (const f of (j?.findings ?? []) as Finding[]) {
+    const j = await readPersonaJson(persona, persona, "findings.json");
+    for (const [index, f] of entriesOf(persona, "findings.json", j, "findings") as [number, Finding][]) {
+      if (!isObj(f)) { rejected.push({ author: persona, index, errors: [notObject(f)] }); continue; }
+      if (typeof f.title !== "string" || f.title.trim() === "" || typeof f.file !== "string") {
+        rejected.push({ author: persona, index, errors: ["title and file: a finding needs a string title and a string file"] });
+        continue;
+      }
       const id = `${persona}:${f.title}`;
+      if (threads.has(id)) {
+        rejected.push({ author: persona, index, errors: [`title: "${f.title}" is already used by an earlier finding of ${persona}; the first is kept, give this one a specific title`] });
+        continue;
+      }
       threads.set(id, { id, persona, finding: f, replies: [], state: "agreed" });
     }
   }
-  const rejected: BoardResult["rejected"] = [];
 
   // Posts accepted on an earlier run. When a fix deletes the code a post pointed at (a ruling
   // about a bug, say), that post stays valid; a brand new post still needs real evidence.
@@ -111,11 +170,12 @@ export async function processBoard(
     return r.errors;
   };
 
-  const rj = await readJson(join(reviewsDir, "arbiter", "rulings.json"));
-  for (const [index, r] of ((rj?.rulings ?? []) as any[]).entries()) {
+  const rj = await readPersonaJson("arbiter", "arbiter", "rulings.json");
+  for (const [index, r] of entriesOf("arbiter", "rulings.json", rj, "rulings")) {
+    if (!isObj(r)) { rejected.push({ author: "arbiter", index, errors: [notObject(r)] }); continue; }
     const errors: string[] = [];
     const t = threads.get(String(r?.target));
-    if (!t) errors.push(`target: no finding "${r?.target}"`);
+    if (!t) errors.push(noFinding(r?.target));
     if (!RULINGS.includes(r?.ruling)) errors.push(`ruling: must be one of ${RULINGS.join(", ")}`);
     if (typeof r?.reason !== "string" || r.reason.trim() === "") errors.push("reason: required");
     if (r?.anchor) errors.push(...(await checkAnchorField(r.anchor, `ruling|${r?.target}|${r?.reason}`)));
@@ -125,11 +185,12 @@ export async function processBoard(
 
   // Fixes recorded by the developer persona. Only arbiter-accepted findings can be fixed,
   // and both the changed code and its regression test must be real.
-  const fj = await readJson(join(reviewsDir, "developer", "fixes.json"));
-  for (const [index, x] of ((fj?.fixes ?? []) as any[]).entries()) {
+  const fj = await readPersonaJson("developer", "developer", "fixes.json");
+  for (const [index, x] of entriesOf("developer", "fixes.json", fj, "fixes")) {
+    if (!isObj(x)) { rejected.push({ author: "developer", index, errors: [notObject(x)] }); continue; }
     const errors: string[] = [];
     const t = threads.get(String(x?.target));
-    if (!t) errors.push(`target: no finding "${x?.target}"`);
+    if (!t) errors.push(noFinding(x?.target));
     else if (!t.ruling || t.ruling.ruling !== "accept") errors.push("target: only findings the arbiter accepted can be fixed");
     if (!FIX_STATUSES.includes(x?.status)) errors.push(`status: must be one of ${FIX_STATUSES.join(", ")}`);
     if (typeof x?.summary !== "string" || x.summary.trim() === "") errors.push("summary: required");
@@ -153,12 +214,13 @@ export async function processBoard(
 
   // Replies come last so verification replies can see the recorded fix.
   for (const author of personas) {
-    const j = await readJson(join(reviewsDir, author, "replies.json"));
-    for (const [index, r] of ((j?.replies ?? []) as any[]).entries()) {
+    const j = await readPersonaJson(author, author, "replies.json");
+    for (const [index, r] of entriesOf(author, "replies.json", j, "replies")) {
+      if (!isObj(r)) { rejected.push({ author, index, errors: [notObject(r)] }); continue; }
       const errors: string[] = [];
       const t = threads.get(String(r?.target));
       const verifying = r?.kind === "verified" || r?.kind === "not-fixed";
-      if (!t) errors.push(`target: no finding "${r?.target}"`);
+      if (!t) errors.push(noFinding(r?.target));
       else if (verifying) {
         if (author === "developer") errors.push("kind: the developer cannot verify its own fix");
         else if (!t.fix) errors.push("kind: nothing to verify, no fix is recorded for this finding");
@@ -171,10 +233,24 @@ export async function processBoard(
       if (r?.kind === "challenge") {
         const refs = typeof r?.counter === "string" ? [...r.counter.matchAll(/([\w./\\-]+\.\w+):(\d+)/g)] : [];
         if (refs.length === 0) errors.push("counter: a challenge needs a counter-trace citing at least one file:line");
+        const root = resolve(repoRoot);
+        const ownAnchor = t ? resolve(root, t.finding.file) : "";
+        let citesOther = false;
+        let outside = false;
         for (const m of refs) {
-          const lines = await readFile(resolve(repoRoot, m[1]), "utf8").then((s) => s.split(/\r?\n/).length, () => 0);
+          // Same lexical containment as anchors (validate.ts checkAnchor). The message is the
+          // same whether or not the target exists, so an untrusted agent cannot probe the disk.
+          const abs = resolve(root, m[1]);
+          const rel = relative(root, abs);
+          if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) { outside = true; continue; }
+          const lines = await readFile(abs, "utf8").then((s) => s.split(/\r?\n/).length, () => 0);
           if (lines === 0) errors.push(`counter: ${m[1]} does not exist`);
           else if (Number(m[2]) < 1 || Number(m[2]) > lines) errors.push(`counter: ${m[1]}:${m[2]} is outside the file (${lines} lines)`);
+          else if (!(t && abs === ownAnchor && Number(m[2]) === t.finding.line)) citesOther = true;
+        }
+        if (outside) errors.push("counter: a file:line points outside the repository");
+        else if (refs.length > 0 && errors.length === 0 && !citesOther) {
+          errors.push("counter: the counter-trace must cite at least one file:line other than the finding's own anchor");
         }
       }
       if (errors.length) rejected.push({ author, index, errors });
@@ -222,13 +298,24 @@ export async function processBoard(
 
 const one = (s: string) => s.replace(/\s+/g, " ").replace(/`/g, "'").trim();
 
+/** Threads the arbiter promised to rule on but has not: every high finding, and every uncorroborated medium or higher. */
+export function needsRuling(threads: Thread[]): Thread[] {
+  return threads.filter(
+    (t) => !t.ruling && !t.fix && (t.finding.severity === "high" || t.finding.severity === "critical" || (t.state === "uncorroborated" && t.finding.severity === "medium")),
+  );
+}
+
 export function renderBoard(threads: Thread[]): string {
   const out = ["# Sprint board", ""];
   const by = (s: Thread["state"]) => threads.filter((t) => t.state === s).length;
   out.push(
-    `${threads.length} finding(s): ${by("agreed")} corroborated, ${by("uncorroborated")} uncorroborated (no other persona examined them),${by("ruled")} ruled, ${by("disputed-unruled")} disputed and awaiting a ruling, ${by("fixed-unverified")} fixed awaiting verification, ${by("verified")} verified, ${by("reopened")} reopened.`,
+    `${threads.length} finding(s): ${by("agreed")} corroborated, ${by("uncorroborated")} uncorroborated (no other persona examined them), ${by("ruled")} ruled, ${by("disputed-unruled")} disputed and awaiting a ruling, ${by("fixed-unverified")} fixed awaiting verification, ${by("verified")} verified, ${by("reopened")} reopened.`,
     "",
   );
+  const pending = needsRuling(threads);
+  if (pending.length) {
+    out.push("## Needs a ruling", "", ...pending.map((t) => `- NEEDS-RULING ${one(t.id)}`), "");
+  }
   for (const t of threads) {
     const f = t.finding;
     out.push(`## [${t.persona}] ${one(f.title)}`, "", `- ${f.severity}/${f.confidence} - ${one(f.file)}:${f.line} - ${one(f.cwe)}`, `- State: ${t.state}`, "");

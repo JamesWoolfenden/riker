@@ -34,13 +34,24 @@ export async function processDraft(repoRoot: string, draftPath: string, opts: { 
   store.setNarrative(narrative);
   const rejected: DraftResult["rejected"] = [];
   let duplicates = 0;
+  const titles = new Set<string>();
   for (const [index, item] of list.entries()) {
     const v = await validateFinding(item, repoRoot);
     if (!v.ok) {
       const t = (item as { title?: unknown } | null)?.title;
       rejected.push({ index, title: typeof t === "string" ? t : "(untitled)", errors: v.errors });
-    } else if (!store.add(v.finding).added) {
+    } else if (store.findings.some((x) => x.file === v.finding.file && x.line === v.finding.line && x.cwe === v.finding.cwe)) {
       duplicates++;
+    } else if (titles.has(v.finding.title.trim())) {
+      // Board thread ids are persona:title, so two findings sharing a title would overwrite each other.
+      rejected.push({
+        index,
+        title: v.finding.title,
+        errors: [`title: "${v.finding.title.trim()}" is already used by another finding in this draft; titles must be unique, make it specific (name the file or function)`],
+      });
+    } else {
+      store.add(v.finding);
+      titles.add(v.finding.title.trim());
     }
   }
 

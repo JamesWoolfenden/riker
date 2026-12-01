@@ -1,6 +1,6 @@
 import { resolve, join } from "node:path";
 import { processDraft } from "./draft.ts";
-import { processBoard } from "./board.ts";
+import { processBoard, needsRuling } from "./board.ts";
 import { processRetro } from "./retro.ts";
 import { checkTree, describeDiff, saveSnapshot } from "./tree.ts";
 import { processTasks } from "./tasks.ts";
@@ -86,12 +86,14 @@ async function board(repoRoot: string, trustGone: boolean): Promise<number> {
   }
   const r = await processBoard(resolve(repoRoot), undefined, { trustGone });
   const n = (s: string) => r.threads.filter((t) => t.state === s).length;
-  console.log(`${r.threads.length} findings: ${n("agreed")} corroborated, ${n("uncorroborated")} uncorroborated, ${n("ruled")} ruled, ${n("disputed-unruled")} disputed-unruled, ${n("fixed-unverified")} fixed-unverified, ${n("verified")} verified, ${n("reopened")} reopened`);
+  const pending = needsRuling(r.threads);
+  console.log(`${r.threads.length} findings: ${n("agreed")} corroborated, ${n("uncorroborated")} uncorroborated, ${n("ruled")} ruled, ${n("disputed-unruled")} disputed-unruled, ${n("fixed-unverified")} fixed-unverified, ${n("verified")} verified, ${n("reopened")} reopened, ${pending.length} needs-ruling`);
   for (const x of r.rejected) console.log(`REJECTED ${x.author} #${x.index}:\n  - ${x.errors.join("\n  - ")}`);
   for (const t of r.threads.filter((t) => t.state === "disputed-unruled")) console.log(`UNRULED ${t.id}`);
+  for (const t of pending) console.log(`NEEDS-RULING ${t.id}`);
   console.log(`wrote ${r.jsonPath}\nwrote ${r.mdPath}`);
   for (const t of r.threads.filter((t) => t.state === "reopened")) console.log(`REOPENED ${t.id}`);
-  return r.rejected.length > 0 || n("disputed-unruled") > 0 || n("reopened") > 0 ? 1 : 0;
+  return r.rejected.length > 0 || n("disputed-unruled") > 0 || n("reopened") > 0 || pending.length > 0 ? 1 : 0;
 }
 
 async function main(): Promise<number> {
