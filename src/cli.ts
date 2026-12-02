@@ -13,7 +13,7 @@ const USAGE = [
   "         default (no persona): draft <repoRoot>/.security-review/draft.json",
   "         with --persona: draft and outputs live in <repoRoot>/.reviews/<name>/",
   "       node src/cli.ts board <repoRoot> [--trust-gone]   merge findings, replies and arbiter rulings into .reviews/board.md",
-  "       node src/cli.ts retro <repoRoot> [--personas <dir>]   metrics from the board plus validated prompt-change proposals",
+  "       node src/cli.ts retro <repoRoot> [--personas <dir>] [--agents <N>]   metrics from the board plus validated prompt-change proposals, and the yield of accepted findings (--agents: how many agents the sprint spawned, a positive integer, for the cost per accepted finding)",
   "       node src/cli.ts snapshot <repoRoot>   record the working tree (HEAD and a hash of every dirty file) before Phase 1",
   "       node src/cli.ts tree <repoRoot> [--files]   compare the tree with the snapshot; exit 1 if it changed (--files lists changed paths only)",
   "       node src/cli.ts crosscheck <repoRoot> [--semgrep-config <cfg>]   run installed static analysers (semgrep, gosec, bandit) and save their hits for `board` to show beside each finding",
@@ -24,14 +24,16 @@ const USAGE = [
 
 const DEFAULT_PERSONAS = resolve(import.meta.dirname, "..", "claude-skills", "sprint-review", "personas");
 
-async function retro(repoRoot: string, personasDir: string): Promise<number> {
+async function retro(repoRoot: string, personasDir: string, agents?: number): Promise<number> {
   const root = resolve(repoRoot);
-  const r = await processRetro(join(root, ".reviews"), personasDir);
+  const r = await processRetro(join(root, ".reviews"), personasDir, { agents });
   console.log(`${r.metrics.threads} findings, ${Object.keys(r.metrics.personas).length} personas; ${r.accepted.length} proposal(s) accepted, ${r.rejected.length} rejected`);
   for (const x of r.rejected) console.log(`REJECTED proposal #${x.index}:\n  - ${x.errors.join("\n  - ")}`);
   if (r.trend.warning) console.log(`WARNING: ${r.trend.warning}`);
   console.log("Trend:");
   for (const l of r.trend.lines) console.log(`  ${l}`);
+  console.log("Yield:");
+  for (const l of r.trend.yieldLines) console.log(`  ${l}`);
   console.log(`wrote ${r.metricsPath}\nwrote ${r.mdPath}`);
   return r.rejected.length > 0 ? 1 : 0;
 }
@@ -194,7 +196,17 @@ async function main(): Promise<number> {
         return 2;
       }
       const di = args.indexOf("--personas");
-      return await retro(args[1], di >= 0 && args[di + 1] ? resolve(args[di + 1]) : DEFAULT_PERSONAS);
+      const ai = args.indexOf("--agents");
+      let agents: number | undefined;
+      if (ai >= 0) {
+        const raw = args[ai + 1];
+        if (raw === undefined || !/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+          console.error(`--agents needs a positive integer (the number of agents the sprint spawned), got ${raw === undefined ? "nothing" : JSON.stringify(raw)}`);
+          return 2;
+        }
+        agents = Number(raw);
+      }
+      return await retro(args[1], di >= 0 && args[di + 1] ? resolve(args[di + 1]) : DEFAULT_PERSONAS, agents);
     }
     if (args[0] === "board") {
       if (!args[1]) {

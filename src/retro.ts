@@ -1,4 +1,4 @@
-import { readdir, readFile, writeFile, access, rename, rm } from "node:fs/promises";
+import { readdir, readFile, writeFile, access, rename, rm, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { Thread } from "./board.ts";
@@ -109,7 +109,40 @@ export interface TrendTotals {
   findings: number; accept: number; reject: number; defer: number; uncorroborated: number; agreed: number; challenges: number;
   repliesWritten: number; rejectedPosts: number; goneAnchors: number; relocatedAnchors: number; fixesVerified: number; fixesUnverified: number; reopened: number;
 }
-export interface HistoryEntry { at: string; head: string | null; boardHash: string; totals: TrendTotals; canary: Verdict | null }
+/** What a sprint's accepted findings say about whether more sprints on the same code still pay off. */
+export interface YieldStats {
+  accepted: number;
+  /** accepted findings whose anchor is in code that changed since the previous sprint's head; null when that could not be judged */
+  acceptedChurned: number | null;
+  /** accepted findings in code untouched since the previous sprint's head; null when that could not be judged */
+  acceptedUnchanged: number | null;
+  acceptedBySeverity: Record<"critical" | "high" | "medium" | "low" | "info", number>;
+  /** `not-fixed` verdicts on real threads */
+  notFixedVerdicts: number;
+  /** how many agents the sprint spawned (the `--agents` flag), null when not given */
+  agents: number | null;
+}
+export interface HistoryEntry {
+  at: string; head: string | null; boardHash: string; totals: TrendTotals; canary: Verdict | null; yield?: YieldStats;
+  /** birth time of the sprint's `.reviews` folder (see `sprintIdFor`); absent in old entries and where the filesystem has none */
+  sprintId?: string;
+}
+export interface RetroOpts {
+  agents?: number;
+  /** the sprint id lookup, injectable because a test cannot choose a directory's birth time */
+  sprintIdOf?: (reviewsDir: string) => Promise<string | null>;
+}
+
+/** The entry the last one is compared with: the nearest earlier entry that is not the same sprint (when ids are missing, simply the previous entry). */
+export function previousSprint(history: HistoryEntry[]): HistoryEntry | undefined {
+  const cur = history[history.length - 1];
+  if (!cur) return undefined;
+  for (let i = history.length - 2; i >= 0; i--) {
+    if (cur.sprintId && history[i].sprintId === cur.sprintId) continue;
+    return history[i];
+  }
+  return undefined;
+}
 
 const TOTAL_KEYS: (keyof TrendTotals)[] = [
   "findings", "accept", "reject", "defer", "uncorroborated", "agreed", "challenges", "repliesWritten",
@@ -197,6 +230,125 @@ export function describeTrend(prev: HistoryEntry | undefined, cur: HistoryEntry)
   return lines;
 }
 
+export interface Classification {
+  status: "ok" | "no-previous" | "git-unavailable";
+  /** ids of accepted threads anchored in code that changed since the previous head (or in a file that did not exist then) */
+  churned: string[];
+  unchanged: string[];
+}
+
+const posix = (p: string) => p.replace(/\\/g, "/").replace(/^\.\//, "");
+
+/** New-side line ranges of every file in `git diff -U0` output; a hunk with no new lines (a pure deletion) adds no range. */
+export function parseChangedRanges(diff: string): Map<string, [number, number][]> {
+  const ranges = new Map<string, [number, number][]>();
+  let file: string | null = null;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("+++ ")) {
+      const p = line.slice(4).replace(/\r$/, "");
+      file = p === "/dev/null" ? null : p.startsWith("b/") ? posix(p.slice(2)) : null;
+      continue;
+    }
+    const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (!m || file === null) continue;
+    const start = Number(m[1]);
+    const count = m[2] === undefined ? 1 : Number(m[2]);
+    if (count === 0) continue;
+    const list = ranges.get(file) ?? [];
+    list.push([start, start + count - 1]);
+    ranges.set(file, list);
+  }
+  return ranges;
+}
+
+/**
+ * Split the accepted threads into CHURNED (the file did not exist at the previous sprint's head, or the line is inside a hunk
+ * of `git diff -U0 <head>`, so uncommitted edits count) and UNCHANGED. Never throws: no previous head or any git failure
+ * classifies nothing.
+ */
+export function classifyAccepted(repoRoot: string, prevHead: string | null | undefined, accepted: Thread[]): Classification {
+  const none = (status: Classification["status"]): Classification => ({ status, churned: [], unchanged: [] });
+  if (!prevHead) return none("no-previous");
+  try {
+    const inHead = new Set(runGit(repoRoot, ["ls-tree", "-r", "-z", "--name-only", prevHead]).split("\0").filter(Boolean).map(posix));
+    const untracked = new Set(runGit(repoRoot, ["ls-files", "-z", "--others", "--exclude-standard"]).split("\0").filter(Boolean).map(posix));
+    const diff = runGit(repoRoot, ["-c", "core.quotepath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", prevHead]);
+    const ranges = parseChangedRanges(diff);
+    const result = none("ok");
+    for (const t of accepted) {
+      const file = posix(String(t.finding.file));
+      const line = t.finding.line;
+      const churned = !inHead.has(file) || untracked.has(file) || (ranges.get(file) ?? []).some(([a, b]) => line >= a && line <= b);
+      (churned ? result.churned : result.unchanged).push(t.id);
+    }
+    return result;
+  } catch {
+    return none("git-unavailable");
+  }
+}
+
+const SEVERITIES = ["critical", "high", "medium", "low", "info"] as const;
+
+/** The yield record for this sprint from the real (non-canary) threads. */
+export function computeYield(threads: Thread[], cls: Classification, agents: number | null): YieldStats {
+  const accepted = threads.filter((t) => t.ruling?.ruling === "accept");
+  const acceptedBySeverity = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+  for (const t of accepted) if ((SEVERITIES as readonly string[]).includes(t.finding.severity)) acceptedBySeverity[t.finding.severity as (typeof SEVERITIES)[number]]++;
+  const ok = cls.status === "ok";
+  return {
+    accepted: accepted.length,
+    acceptedChurned: ok ? cls.churned.length : null,
+    acceptedUnchanged: ok ? cls.unchanged.length : null,
+    acceptedBySeverity,
+    notFixedVerdicts: threads.reduce((n, t) => n + t.replies.filter((r) => r.kind === "not-fixed").length, 0),
+    agents,
+  };
+}
+
+const countOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const yieldOf = (e: HistoryEntry | undefined): YieldStats | undefined => (e?.yield && typeof e.yield === "object" ? e.yield : undefined);
+const delta = (a: number | null, b: number | null) => (a === null || b === null ? "n/a" : `${a} -> ${b} (${b - a >= 0 ? "+" : ""}${b - a})`);
+
+/** The Yield block: this sprint's numbers, the change against the previous entry, and the deliberately conservative verdict. */
+export function describeYield(history: HistoryEntry[], cls: Classification): string[] {
+  const cur = yieldOf(history[history.length - 1]);
+  if (!cur) return [];
+  const prev = yieldOf(previousSprint(history));
+  const out: string[] = [];
+  if (cls.status === "ok") {
+    out.push(`accepted this sprint: ${cur.accepted} (${cls.churned.length} in churned code, ${cls.unchanged.length} in unchanged code)`);
+    out.push(`unchanged-code findings: ${cls.unchanged.length ? cls.unchanged.join(", ") : "none"}`);
+  } else {
+    out.push(`accepted this sprint: ${cur.accepted} (not classified: ${cls.status === "no-previous" ? "no previous sprint to compare" : "git unavailable"})`);
+  }
+  const s = cur.acceptedBySeverity;
+  out.push(`accepted by severity: ${SEVERITIES.map((k) => `${k} ${s[k]}`).join(", ")}`);
+  out.push(`not-fixed verdicts: ${cur.notFixedVerdicts}`);
+  if (cur.agents !== null) {
+    out.push(`agents: ${cur.agents}${cur.accepted > 0 ? `, cost per accepted finding: ${(cur.agents / cur.accepted).toFixed(1)} agents` : ""}`);
+  } else {
+    out.push("agents: not given (use --agents <N> to see what each accepted finding cost)");
+  }
+  out.push(
+    prev
+      ? `change since the previous sprint: accepted ${delta(countOrNull(prev.accepted), cur.accepted)}, unchanged ${delta(countOrNull(prev.acceptedUnchanged), cur.acceptedUnchanged)}`
+      : "change since the previous sprint: n/a",
+  );
+  const withYield = history.map(yieldOf).filter((y): y is YieldStats => !!y);
+  const [last, latest] = withYield.slice(-2);
+  if (withYield.length < 3) {
+    out.push(`verdict: not enough sprints yet (need 3 with yield data, have ${withYield.length})`);
+  } else if (countOrNull(last.acceptedUnchanged) === 0 && countOrNull(latest.acceptedUnchanged) === 0) {
+    out.push(`verdict: diminishing returns on unchanged code: no accepted finding there in the last 2 sprints (new code still yields ${countOrNull(latest.acceptedChurned) ?? 0})`);
+  } else if ((countOrNull(latest.acceptedUnchanged) ?? 0) > 0) {
+    out.push(`verdict: unchanged code is still yielding (${latest.acceptedUnchanged} accepted)`);
+  } else {
+    out.push("verdict: no clear signal");
+  }
+  out.push("caveat: zero findings can also mean a shared blind spot, not exhaustion; check the canary result above, which is the sensitivity check for whether the personas would have caught a planted defect");
+  return out;
+}
+
 /** Read the history; anything unreadable or not an array counts as empty, with a one-line warning. */
 async function readHistory(path: string): Promise<{ history: HistoryEntry[]; warning?: string }> {
   let text: string;
@@ -212,13 +364,28 @@ async function readHistory(path: string): Promise<{ history: HistoryEntry[]; war
   return { history: [], warning: `${path} is not a JSON array, so it is treated as empty and will be rewritten` };
 }
 
-/** Append (or, for an unchanged board, replace) this sprint's entry in retro-history.json and describe the change. */
-export async function recordTrend(reviewsDir: string, metrics: Metrics, threads: Thread[], boardText: string) {
+/**
+ * The id of the sprint this `.reviews` folder belongs to: its birth time in whole milliseconds, as a string. Every sprint starts
+ * with a freshly created `.reviews` (the previous one is archived, only retro-history.json is copied forward), so the value is
+ * stable for the whole sprint and differs between sprints. null where the filesystem reports none (0, NaN or a failed stat).
+ */
+export async function sprintIdFor(reviewsDir: string): Promise<string | null> {
+  try {
+    const ms = (await stat(reviewsDir)).birthtimeMs;
+    return Number.isFinite(ms) && ms > 0 ? String(Math.round(ms)) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Append this sprint's entry (or replace it when the last entry is the same sprint) in retro-history.json and describe the change. */
+export async function recordTrend(reviewsDir: string, metrics: Metrics, threads: Thread[], boardText: string, opts: RetroOpts = {}) {
   const path = join(reviewsDir, "retro-history.json");
   const { history, warning } = await readHistory(path);
+  const repoRoot = dirname(reviewsDir);
   let head: string | null = null;
   try {
-    head = runGit(dirname(reviewsDir), ["rev-parse", "HEAD"]).trim() || null;
+    head = runGit(repoRoot, ["rev-parse", "HEAD"]).trim() || null;
   } catch { /* not a git repo, or no commits yet */ }
   const entry: HistoryEntry = {
     at: new Date().toISOString(),
@@ -227,9 +394,17 @@ export async function recordTrend(reviewsDir: string, metrics: Metrics, threads:
     totals: trendTotals(metrics, threads),
     canary: metrics.canary?.verdict ?? null,
   };
-  if (history.length && history[history.length - 1].boardHash === entry.boardHash) history.pop();
-  const previous = history[history.length - 1];
+  const sprintId = await (opts.sprintIdOf ?? sprintIdFor)(reviewsDir);
+  if (sprintId) entry.sprintId = sprintId;
+  const last = history[history.length - 1];
+  // the same sprint is replaced, not repeated; entries without an id (old ones, or no birth time) fall back to the board hash
+  const sameSprint = last && (entry.sprintId && last.sprintId ? last.sprintId === entry.sprintId : last.boardHash === entry.boardHash);
+  if (sameSprint) history.pop();
+  const previous = previousSprint([...history, entry]);
+  const classification = classifyAccepted(repoRoot, previous?.head, threads.filter((t) => t.ruling?.ruling === "accept"));
+  entry.yield = computeYield(threads, classification, opts.agents ?? null);
   history.push(entry);
+  const yieldLines = describeYield(history, classification);
   const tmp = `${path}.tmp-${process.pid}`;
   try {
     await writeFile(tmp, JSON.stringify(history, null, 2) + "\n");
@@ -238,7 +413,7 @@ export async function recordTrend(reviewsDir: string, metrics: Metrics, threads:
     await rm(tmp, { force: true });
     throw e;
   }
-  return { entry, previous, lines: describeTrend(previous, entry), warning };
+  return { entry, previous, lines: describeTrend(previous, entry), yieldLines, warning };
 }
 
 export interface Proposal {
@@ -289,7 +464,7 @@ export async function validateProposals(
 
 const one = (s: string) => s.replace(/\s+/g, " ").replace(/`/g, "'").trim();
 
-export function renderRetro(metrics: Metrics, proposals: Proposal[], trendLines?: string[]): string {
+export function renderRetro(metrics: Metrics, proposals: Proposal[], trendLines?: string[], yieldLines?: string[]): string {
   const out = ["# Sprint retro", "", `${metrics.threads} findings across ${Object.keys(metrics.personas).length} personas.`, "", "## Metrics", ""];
   out.push("| persona | findings | accept | reject | defer | uncontested | challenged | fixes | rejected posts | relocated | gone |", "|---|---|---|---|---|---|---|---|---|---|---|");
   for (const [name, m] of Object.entries(metrics.personas)) {
@@ -305,6 +480,11 @@ export function renderRetro(metrics: Metrics, proposals: Proposal[], trendLines?
     for (const l of trendLines) out.push(`- ${one(l)}`);
     out.push("");
   }
+  if (yieldLines?.length) {
+    out.push("## Yield", "", "Whether more sprints on the same code are still paying off (accepted findings by whether their code changed since the previous sprint).", "");
+    for (const l of yieldLines) out.push(`- ${one(l)}`);
+    out.push("");
+  }
   out.push("## Proposed prompt changes", "", proposals.length ? "Each needs your approval before any prompt file is edited." : "None.", "");
   proposals.forEach((p, i) => {
     out.push(`${i + 1}. **${p.persona}** (${p.file}): ${one(p.change)}`, `   Evidence: ${p.evidence.map(one).join("; ")}`);
@@ -314,7 +494,7 @@ export function renderRetro(metrics: Metrics, proposals: Proposal[], trendLines?
 }
 
 /** Compute metrics, validate .reviews/retro/proposals.json if present, and write retro-metrics.json and retro.md. */
-export async function processRetro(reviewsDir: string, personasDir: string) {
+export async function processRetro(reviewsDir: string, personasDir: string, opts: RetroOpts = {}) {
   const metrics = await computeMetrics(reviewsDir);
   const boardText = await readFile(join(reviewsDir, "board.json"), "utf8");
   const board = JSON.parse(boardText);
@@ -324,8 +504,8 @@ export async function processRetro(reviewsDir: string, personasDir: string) {
   const { accepted, rejected } = raw ? await validateProposals(raw, metrics, ids, personasDir) : { accepted: [], rejected: [] };
   const metricsPath = join(reviewsDir, "retro-metrics.json");
   const mdPath = join(reviewsDir, "retro.md");
-  const trend = await recordTrend(reviewsDir, metrics, realThreads, boardText);
-  await writeFile(metricsPath, JSON.stringify(metrics, null, 2) + "\n");
-  await writeFile(mdPath, renderRetro(metrics, accepted, trend.warning ? [`WARNING: ${trend.warning}`, ...trend.lines] : trend.lines));
+  const trend = await recordTrend(reviewsDir, metrics, realThreads, boardText, opts);
+  await writeFile(metricsPath, JSON.stringify({ ...metrics, yield: trend.entry.yield }, null, 2) + "\n");
+  await writeFile(mdPath, renderRetro(metrics, accepted, trend.warning ? [`WARNING: ${trend.warning}`, ...trend.lines] : trend.lines, trend.yieldLines));
   return { metrics, accepted, rejected, metricsPath, mdPath, trend };
 }

@@ -1,6 +1,7 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdir, writeFile, readFile, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { cleanupTmp, mkdtemp } from "./helpers/tmp.ts";
 
 after(cleanupTmp);
@@ -45,6 +46,32 @@ test("retro on a repo with a board prints the trend and a second run replaces th
   assert.equal(b.status, 0, b.stdout + b.stderr);
   assert.match(b.stdout, /first recorded sprint/);
   await rm(root, { recursive: true, force: true });
+});
+
+test("retro --agents takes a positive integer; anything else is a usage error (exit 2) that writes nothing", async () => {
+  const root = await repo();
+  await writeFile(join(root, ".reviews", "board.json"), JSON.stringify({ threads: [], rejected: [] }));
+  for (const bad of [["abc"], ["0"], ["-3"], ["1.5"], ["12abc"], []]) {
+    const r = spawnSync(process.execPath, [cli, "retro", root, "--agents", ...bad], { encoding: "utf8" });
+    assert.equal(r.status, 2, `--agents ${bad.join(" ")}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, /--agents/);
+    assert.match(r.stderr, /positive integer/);
+  }
+  assert.ok(!existsSync(join(root, ".reviews", "retro.md")), "a usage error must not run the retro");
+});
+
+test("retro --agents 12 is accepted, stored and shown in the Yield block; the usage text lists the flag", async () => {
+  const root = await repo();
+  await writeFile(join(root, ".reviews", "board.json"), JSON.stringify({ threads: [], rejected: [] }));
+  const r = spawnSync(process.execPath, [cli, "retro", root, "--agents", "12"], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^Yield:$/m);
+  assert.match(r.stdout, /agents: 12/);
+  assert.match(r.stdout, /no previous sprint to compare|git unavailable/);
+  const hist = JSON.parse(await readFile(join(root, ".reviews", "retro-history.json"), "utf8"));
+  assert.equal(hist[0].yield?.agents, 12);
+  const u = spawnSync(process.execPath, [cli], { encoding: "utf8" });
+  assert.match(u.stderr, /retro <repoRoot> \[--personas <dir>\] \[--agents <N>\]/);
 });
 
 test("board prints no tree warning when there is simply no snapshot", async () => {

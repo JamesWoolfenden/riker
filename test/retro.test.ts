@@ -6,11 +6,12 @@ import { cleanupTmp, mkdtemp } from "./helpers/tmp.ts";
 after(cleanupTmp);
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { computeMetrics, describeTrend, processRetro as processRetroRaw, validateProposals } from "../src/retro.ts";
+import { spawnSync } from "node:child_process";
+import { computeMetrics, describeTrend, processRetro as processRetroRaw, sprintIdFor, validateProposals } from "../src/retro.ts";
 
 // every retro run must report its trend, so a missing trend fails at this assertion rather than as a TypeError in a later test
-const processRetro = async (dir: string, personas: string): Promise<any> => {
-  const r: any = await processRetroRaw(dir, personas);
+const processRetro = async (dir: string, personas: string, opts: any = {}): Promise<any> => {
+  const r: any = await processRetroRaw(dir, personas, opts);
   assert.ok(r.trend, "processRetro must return a trend");
   return r;
 };
@@ -219,7 +220,7 @@ test("a normal run has no canary field in retro-metrics.json and says no canary 
   const r = await processRetro(dir, personas);
   const written = JSON.parse(await readFile(r.metricsPath, "utf8"));
   assert.ok(!("canary" in written), Object.keys(written).join());
-  assert.deepEqual(Object.keys(written).sort(), ["personas", "threads", "total"]);
+  assert.deepEqual(Object.keys(written).sort(), ["personas", "threads", "total", "yield"]);
   const md = await readFile(r.mdPath, "utf8");
   assert.match(md, /## Canary\s+no canary planted/);
   assert.equal(r.trend.entry.canary, null);
@@ -250,9 +251,9 @@ test("trend: the first sprint records an entry and says so", async () => {
   assert.match(await readFile(r.mdPath, "utf8"), /first recorded sprint/);
 });
 
-test("trend: a second, different board is appended with a delta labelled better, worse, same and n/a", async () => {
+test("trend: a second sprint with a different board is appended with a delta labelled better, worse, same and n/a", async () => {
   const { dir, personas } = await setupTracked();
-  await processRetro(dir, personas);
+  await processRetro(dir, personas, { sprintIdOf: async () => "sprint-a" });
   const board = JSON.parse(await readFile(join(dir, "board.json"), "utf8"));
   const qaA = board.threads[0];
   qaA.replies.push(reply("ba", "challenge", "qa:A"), reply("ba", "challenge", "qa:A"));
@@ -261,7 +262,7 @@ test("trend: a second, different board is appended with a delta labelled better,
   board.rejected.push({ author: "qa", index: 1, errors: ["e"] });
   board.threads[2].state = "fixed-unverified";
   await writeFile(join(dir, "board.json"), JSON.stringify(board));
-  const r = await processRetro(dir, personas);
+  const r = await processRetro(dir, personas, { sprintIdOf: async () => "sprint-b" });
   const hist = JSON.parse(await readFile(join(dir, "retro-history.json"), "utf8"));
   assert.equal(hist.length, 2);
   const line = (name: string) => r.trend.lines.find((l: string) => l.startsWith(name + " ")) ?? "";
@@ -331,12 +332,12 @@ test("trend: an unchanged board replaces the last entry instead of stacking", as
 
 test("trend: replacing the last entry still compares against the one before it", async () => {
   const { dir, personas } = await setupTracked();
-  await processRetro(dir, personas);
+  await processRetro(dir, personas, { sprintIdOf: async () => "sprint-a" });
   const board = JSON.parse(await readFile(join(dir, "board.json"), "utf8"));
   board.threads[0].replies.push(reply("ba", "challenge", "qa:A"));
   await writeFile(join(dir, "board.json"), JSON.stringify(board));
-  await processRetro(dir, personas);
-  const again = await processRetro(dir, personas);
+  await processRetro(dir, personas, { sprintIdOf: async () => "sprint-b" });
+  const again = await processRetro(dir, personas, { sprintIdOf: async () => "sprint-b" });
   assert.equal(JSON.parse(await readFile(join(dir, "retro-history.json"), "utf8")).length, 2);
   assert.ok(again.trend.lines.includes("challenges 1/3 (33%) -> 2/3 (67%) better"), again.trend.lines.join("\n"));
 });
@@ -344,11 +345,11 @@ test("trend: replacing the last entry still compares against the one before it",
 test("trend: canary caught after missed is better and the reverse is worse", async () => {
   const { dir, personas } = await setupTracked();
   await plantCanaryOnBoard(dir, [], { target: "mnt:Z", ruling: "accept", reason: "r" });
-  await processRetro(dir, personas);
+  await processRetro(dir, personas, { sprintIdOf: async () => "sprint-a" });
   const board = JSON.parse(await readFile(join(dir, "board.json"), "utf8"));
   board.threads.find((t: any) => t.id === "mnt:Z").ruling.ruling = "reject";
   await writeFile(join(dir, "board.json"), JSON.stringify(board));
-  const r = await processRetro(dir, personas);
+  const r = await processRetro(dir, personas, { sprintIdOf: async () => "sprint-b" });
   assert.ok(r.trend.lines.includes("canary missed -> caught better"), r.trend.lines.join("\n"));
 });
 
@@ -371,4 +372,269 @@ test("trend: a missing history file gives no warning", async () => {
   const r = await processRetro(dir, personas);
   assert.equal(r.trend.warning, undefined);
   assert.ok(await exists(join(dir, "retro-history.json")));
+});
+
+// ---- yield: do more sprints on the same code still pay off? ----
+
+const gitIn = (cwd: string, ...args: string[]) => {
+  const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" });
+  assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
+  return r.stdout.trim();
+};
+const lines10 = Array.from({ length: 10 }, (_, i) => `l${i + 1}`);
+
+/** A repo whose first commit holds a.txt (l1..l10); returns that commit. */
+async function yieldRepo() {
+  const root = await mkdtemp(join(tmpdir(), "yield-"));
+  const dir = join(root, ".reviews");
+  await mkdir(join(dir, "retro"), { recursive: true });
+  const personas = join(root, "personas");
+  await mkdir(personas);
+  await writeFile(join(root, "a.txt"), lines10.join("\n") + "\n");
+  gitIn(root, "init", "-q");
+  gitIn(root, "add", "a.txt");
+  gitIn(root, "commit", "-q", "-m", "A");
+  return { root, dir, personas, headA: gitIn(root, "rev-parse", "HEAD") };
+}
+const aThread = (persona: string, title: string, file: string, line: number, severity = "low", ruling = "accept", replies: any[] = []) => ({
+  id: `${persona}:${title}`, persona, finding: { ...finding(title, severity), file, line },
+  replies, ruling: { target: `${persona}:${title}`, ruling, reason: "r" }, state: "ruled",
+});
+const writeBoard = (dir: string, threads: any[]) => writeFile(join(dir, "board.json"), JSON.stringify({ threads, rejected: [] }));
+const sev0 = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+const yieldOf = (churned: number | null, unchanged: number | null, accepted = (churned ?? 0) + (unchanged ?? 0)) =>
+  ({ accepted, acceptedChurned: churned, acceptedUnchanged: unchanged, acceptedBySeverity: { ...sev0 }, notFixedVerdicts: 0, agents: null });
+const histEntry = (n: number, head: string | null, y?: unknown) => ({ at: `2026-01-0${n}T00:00:00.000Z`, head, boardHash: `old-${n}`, totals: { ...zeroTotals }, canary: null, ...(y ? { yield: y } : {}) });
+const lastEntry = async (dir: string) => {
+  const h = JSON.parse(await readFile(join(dir, "retro-history.json"), "utf8"));
+  return h[h.length - 1];
+};
+const retroMd = (dir: string) => readFile(join(dir, "retro.md"), "utf8");
+
+test("yield: accepted findings are classified churned or unchanged against the previous sprint's head, uncommitted and untracked work included", async () => {
+  const { root, dir, personas, headA } = await yieldRepo();
+  // a.txt: line 3 changed, line 8 deleted (a pure-deletion hunk "-8 +7,0"); b1.txt committed after A; b2.txt untracked
+  await writeFile(join(root, "a.txt"), lines10.filter((l) => l !== "l8").map((l) => (l === "l3" ? "CHANGED3" : l)).join("\n") + "\n");
+  await writeFile(join(root, "b1.txt"), "one\ntwo\n");
+  gitIn(root, "add", "b1.txt");
+  gitIn(root, "commit", "-q", "-m", "B");
+  await writeFile(join(root, "b2.txt"), "untracked\n");
+  await writeFile(join(dir, "retro-history.json"), JSON.stringify([histEntry(1, headA)]));
+  await writeFile(join(dir, ".canary.json"), JSON.stringify({ persona: "maint", id: "maint:Canary", title: "Canary" }));
+  await writeBoard(dir, [
+    aThread("qa", "unchanged-5", "a.txt", 5, "high"),
+    aThread("qa", "changed-3", "a.txt", 3, "medium", "accept", [{ author: "ba", target: "qa:changed-3", kind: "not-fixed", body: "x", anchor }]),
+    aThread("ba", "committed-new-file", "b1.txt", 1, "medium"),
+    aThread("ba", "untracked-new-file", "b2.txt", 1, "low"),
+    aThread("rel", "deletion-neighbour-7", "a.txt", 7, "low"),
+    aThread("rel", "deletion-neighbour-8", "a.txt", 8, "low"),
+    aThread("qa", "rejected-on-changed-line", "a.txt", 3, "critical", "reject"),
+    aThread("maint", "Canary", "a.txt", 3, "critical"),
+  ]);
+  const r = await processRetro(dir, personas);
+  const y = (await lastEntry(dir)).yield;
+  assert.ok(y, "the history entry must carry a yield field");
+  assert.deepEqual(y, {
+    accepted: 6, acceptedChurned: 3, acceptedUnchanged: 3,
+    acceptedBySeverity: { critical: 0, high: 1, medium: 2, low: 3, info: 0 }, notFixedVerdicts: 1, agents: null,
+  });
+  assert.ok(r.trend.yieldLines.length > 0);
+  const m = JSON.parse(await readFile(join(dir, "retro-metrics.json"), "utf8"));
+  assert.deepEqual(m.yield, y);
+  assert.equal(m.threads, 7, "the existing metrics keys are untouched (canary left out)");
+  const md = await retroMd(dir);
+  assert.match(md, /^## Yield$/m);
+  assert.match(md, /accepted this sprint: 6 \(3 in churned code, 3 in unchanged code\)/);
+  assert.match(md, /unchanged-code findings: qa:unchanged-5, rel:deletion-neighbour-7, rel:deletion-neighbour-8/);
+  assert.match(md, /accepted by severity: critical 0, high 1, medium 2, low 3, info 0/);
+  assert.match(md, /not-fixed verdicts: 1/);
+  assert.match(md, /change since the previous sprint: n\/a/);
+  assert.ok(!md.includes("cost per accepted"), "no agents given, so no cost");
+});
+
+test("yield: --agents gives the cost per accepted finding, and it is stored", async () => {
+  const { root, dir, personas, headA } = await yieldRepo();
+  await writeFile(join(dir, "retro-history.json"), JSON.stringify([histEntry(1, headA, yieldOf(2, 1))]));
+  await writeBoard(dir, [aThread("qa", "x", "a.txt", 2), aThread("qa", "y", "a.txt", 4), aThread("qa", "z", "a.txt", 6), aThread("qa", "w", "a.txt", 9)]);
+  await processRetroRaw(dir, personas, { agents: 12 });
+  assert.equal((await lastEntry(dir)).yield?.agents, 12);
+  const md = await retroMd(dir);
+  assert.match(md, /agents: 12, cost per accepted finding: 3\.0 agents/);
+  assert.match(md, /change since the previous sprint: accepted 3 -> 4 \(\+1\), unchanged 1 -> 4 \(\+3\)/);
+  // nothing accepted: agents known, no division
+  await writeBoard(dir, [aThread("qa", "x", "a.txt", 2, "low", "reject")]);
+  await processRetroRaw(dir, personas, { agents: 12 });
+  const md2 = await retroMd(dir);
+  assert.match(md2, /agents: 12/);
+  assert.ok(!md2.includes("cost per accepted"), md2);
+  assert.ok(root);
+});
+
+test("yield verdict: fewer than 3 sprints with yield data is not enough", async () => {
+  const { dir, personas, headA } = await yieldRepo();
+  await writeFile(join(dir, "retro-history.json"), JSON.stringify([histEntry(1, headA), histEntry(2, headA, yieldOf(0, 0))]));
+  await writeBoard(dir, [aThread("qa", "x", "a.txt", 2)]);
+  await processRetro(dir, personas);
+  assert.match(await retroMd(dir), /not enough sprints yet \(need 3 with yield data, have 2\)/);
+});
+
+test("yield verdict: no accepted finding in unchanged code in the last 2 sprints is diminishing returns, with the caveat", async () => {
+  const { root, dir, personas, headA } = await yieldRepo();
+  await writeFile(join(root, "a.txt"), "ALL NEW\n");
+  await writeFile(join(dir, "retro-history.json"), JSON.stringify([histEntry(1, headA, yieldOf(3, 2)), histEntry(2, headA, yieldOf(1, 0)), histEntry(3, headA, yieldOf(0, 0))]));
+  await writeBoard(dir, [aThread("qa", "x", "a.txt", 1), aThread("qa", "y", "a.txt", 1)]);
+  await processRetro(dir, personas);
+  const md = await retroMd(dir);
+  assert.match(md, /diminishing returns on unchanged code: no accepted finding there in the last 2 sprints \(new code still yields 2\)/);
+  assert.match(md, /zero findings can also mean a shared blind spot, not exhaustion/);
+  assert.match(md, /canary/i);
+});
+
+test("yield verdict: accepted findings in unchanged code in the latest sprint mean it is still yielding", async () => {
+  const { dir, personas, headA } = await yieldRepo();
+  await writeFile(join(dir, "retro-history.json"), JSON.stringify([histEntry(1, headA, yieldOf(0, 0)), histEntry(2, headA, yieldOf(0, 0))]));
+  await writeBoard(dir, [aThread("qa", "x", "a.txt", 2), aThread("qa", "y", "a.txt", 5)]);
+  await processRetro(dir, personas);
+  assert.match(await retroMd(dir), /unchanged code is still yielding \(2 accepted\)/);
+});
+
+test("yield verdict: a zero then a non-zero is no clear signal; an unclassified sprint never counts as zero", async () => {
+  const { root, dir, personas, headA } = await yieldRepo();
+  await writeFile(join(root, "a.txt"), "ALL NEW\n");
+  await writeFile(join(dir, "retro-history.json"), JSON.stringify([histEntry(1, headA, yieldOf(0, 0)), histEntry(2, headA, yieldOf(0, 4))]));
+  await writeBoard(dir, [aThread("qa", "x", "a.txt", 1)]);
+  await processRetro(dir, personas);
+  assert.match(await retroMd(dir), /no clear signal/);
+  // earlier sprints that could not be classified (null) must not read as "zero in unchanged code"
+  await writeFile(join(dir, "retro-history.json"), JSON.stringify([histEntry(1, null, yieldOf(null, null, 2)), histEntry(2, null, yieldOf(null, null, 2))]));
+  await processRetro(dir, personas);
+  const md = await retroMd(dir);
+  assert.ok(!md.includes("diminishing returns"), md);
+  assert.match(md, /no clear signal/);
+});
+
+test("yield: old history entries without a yield field do not break the comparison", async () => {
+  const { dir, personas, headA } = await yieldRepo();
+  await writeFile(join(dir, "retro-history.json"), JSON.stringify([histEntry(1, headA), histEntry(2, headA)]));
+  await writeBoard(dir, [aThread("qa", "x", "a.txt", 2)]);
+  const r = await processRetro(dir, personas);
+  assert.ok((await lastEntry(dir)).yield, "this sprint's entry carries yield");
+  const md = await retroMd(dir);
+  assert.match(md, /change since the previous sprint: n\/a/);
+  assert.match(md, /not enough sprints yet \(need 3 with yield data, have 1\)/);
+  assert.ok(r.trend.lines.length > 0);
+});
+
+test("yield: no previous entry, a null previous head, or no git is reported plainly and never throws", async () => {
+  const { dir, personas, headA } = await yieldRepo();
+  await writeBoard(dir, [aThread("qa", "x", "a.txt", 2)]);
+  await processRetro(dir, personas);
+  assert.match(await retroMd(dir), /no previous sprint to compare/);
+  assert.equal((await lastEntry(dir)).yield?.acceptedUnchanged, null);
+  assert.equal((await lastEntry(dir)).yield?.accepted, 1);
+
+  await writeFile(join(dir, "retro-history.json"), JSON.stringify([histEntry(1, null, yieldOf(0, 0))]));
+  await processRetro(dir, personas);
+  assert.match(await retroMd(dir), /no previous sprint to compare/);
+
+  await writeFile(join(dir, "retro-history.json"), JSON.stringify([histEntry(1, "0".repeat(40), yieldOf(0, 0))]));
+  await processRetro(dir, personas);
+  assert.match(await retroMd(dir), /git unavailable/);
+
+  const plain = await mkdtemp(join(tmpdir(), "yield-nogit-"));
+  const pdir = join(plain, ".reviews");
+  await mkdir(pdir, { recursive: true });
+  await writeBoard(pdir, [aThread("qa", "x", "a.txt", 2)]);
+  await writeFile(join(pdir, "retro-history.json"), JSON.stringify([histEntry(1, headA, yieldOf(0, 0))]));
+  await processRetro(pdir, personas);
+  assert.match(await retroMd(pdir), /git unavailable/);
+  assert.equal((await lastEntry(pdir)).yield?.acceptedChurned, null);
+});
+
+test("yield: an unchanged board replaces the sprint's entry, yield included", async () => {
+  const { dir, personas, headA } = await yieldRepo();
+  await writeFile(join(dir, "retro-history.json"), JSON.stringify([histEntry(1, headA, yieldOf(1, 1))]));
+  await writeBoard(dir, [aThread("qa", "x", "a.txt", 2)]);
+  await processRetroRaw(dir, personas, { agents: 4 });
+  await processRetroRaw(dir, personas, { agents: 6 });
+  const h = JSON.parse(await readFile(join(dir, "retro-history.json"), "utf8"));
+  assert.equal(h.length, 2);
+  assert.equal(h[1].yield?.agents, 6);
+});
+
+// a test cannot choose a directory's birth time, so the sprint id lookup is injectable
+const sprintIs = (id: string | null) => ({ sprintIdOf: async () => id });
+const challengeOnBoard = async (dir: string) => {
+  const board = JSON.parse(await readFile(join(dir, "board.json"), "utf8"));
+  board.threads[0].replies.push(reply("ba", "challenge", "qa:A"));
+  await writeFile(join(dir, "board.json"), JSON.stringify(board));
+};
+const readHist = async (dir: string) => JSON.parse(await readFile(join(dir, "retro-history.json"), "utf8"));
+
+test("sprint id: a changed board in the same sprint replaces the entry instead of adding a second one", async () => {
+  const { dir, personas } = await setupTracked();
+  await processRetroRaw(dir, personas, sprintIs("1796139563703"));
+  const before = (await readHist(dir))[0];
+  await challengeOnBoard(dir); // the fix phase and later board runs change board.json during one sprint
+  const r: any = await processRetroRaw(dir, personas, sprintIs("1796139563703"));
+  const hist = await readHist(dir);
+  assert.equal(hist.length, 1);
+  assert.equal(hist[0].sprintId, "1796139563703");
+  assert.notEqual(hist[0].boardHash, before.boardHash);
+  assert.ok(r.trend.lines.some((l: string) => l.includes("first recorded sprint")), r.trend.lines.join("\n"));
+});
+
+test("sprint id: a different sprint id appends and the trend compares against the earlier sprint", async () => {
+  const { dir, personas } = await setupTracked();
+  await processRetroRaw(dir, personas, sprintIs("100"));
+  await challengeOnBoard(dir);
+  const r: any = await processRetroRaw(dir, personas, sprintIs("200"));
+  const hist = await readHist(dir);
+  assert.deepEqual(hist.map((e: any) => e.sprintId), ["100", "200"]);
+  assert.ok(r.trend.lines.includes("challenges 1/3 (33%) -> 2/3 (67%) better"), r.trend.lines.join("\n"));
+});
+
+test("sprint id: old entries without one still dedupe by board hash", async () => {
+  const { dir, personas } = await setupTracked();
+  await processRetroRaw(dir, personas, sprintIs(null));
+  const legacy = await readHist(dir);
+  assert.equal(legacy[0].sprintId, undefined);
+  await processRetroRaw(dir, personas, sprintIs("100")); // same board, last entry has no id: the hash rule replaces it
+  assert.equal((await readHist(dir)).length, 1);
+  await writeFile(join(dir, "retro-history.json"), JSON.stringify(legacy));
+  await challengeOnBoard(dir);
+  await processRetroRaw(dir, personas, sprintIs("100")); // different board, last entry has no id: appended
+  const hist = await readHist(dir);
+  assert.equal(hist.length, 2);
+  assert.equal(hist[1].sprintId, "100");
+});
+
+test("sprint id: an unavailable birth time stores no id and falls back to the board hash rule", async () => {
+  const { dir, personas } = await setupTracked();
+  await processRetroRaw(dir, personas, sprintIs(null));
+  await processRetroRaw(dir, personas, sprintIs(null));
+  assert.equal((await readHist(dir)).length, 1);
+  await challengeOnBoard(dir);
+  await processRetroRaw(dir, personas, sprintIs(null));
+  const hist = await readHist(dir);
+  assert.equal(hist.length, 2);
+  assert.ok(hist.every((e: any) => !("sprintId" in e)), JSON.stringify(hist));
+  assert.equal(await sprintIdFor(join(dir, "does-not-exist")), null);
+  const real = await sprintIdFor(dir); // the real stat: a whole-millisecond string, or null where the filesystem has no birth time
+  assert.ok(real === null || /^[1-9]\d*$/.test(real), String(real));
+});
+
+test("sprint id: replacing never compares an entry with itself, and the previous sprint skips same-sprint entries", async () => {
+  const { dir, personas, headA } = await yieldRepo();
+  const withId = (n: number, id: string, accepted: number, findings: number) =>
+    ({ ...histEntry(n, headA, yieldOf(0, 0, accepted)), sprintId: id, totals: { ...zeroTotals, findings } });
+  // sprint "1" was recorded twice before the fix (two entries), sprint "2" once
+  await writeFile(join(dir, "retro-history.json"), JSON.stringify([withId(1, "1", 5, 11), withId(2, "1", 4, 12), withId(3, "2", 9, 13)]));
+  await writeBoard(dir, [aThread("qa", "x", "a.txt", 2)]);
+  const r: any = await processRetroRaw(dir, personas, { agents: 1, ...sprintIs("2") });
+  const hist = await readHist(dir);
+  assert.deepEqual(hist.map((e: any) => e.sprintId), ["1", "1", "2"]);
+  assert.equal(hist[2].totals.findings, 1);
+  assert.ok(r.trend.lines.includes("findings 12 -> 1 (-11) n/a"), r.trend.lines.join("\n"));
+  assert.ok(r.trend.yieldLines.some((l: string) => l === "change since the previous sprint: accepted 4 -> 1 (-3), unchanged 0 -> 1 (+1)"), r.trend.yieldLines.join("\n"));
 });

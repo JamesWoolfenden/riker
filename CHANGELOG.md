@@ -2,6 +2,14 @@
 
 All notable changes to riker. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.0] - 2026-12-01
+
+### Added
+
+- `retro` gains a `Yield` section (in `retro.md` and on the console) that says whether more sprints on the same code still pay off. Each accepted finding (the canary excluded) is classed as churned (its file did not exist at the previous history entry's `head`, is untracked, or its line is inside a hunk of `git diff -U0 <head>`, uncommitted edits included) or unchanged, and the block shows the counts, the ids of the unchanged ones, accepted by severity, not-fixed verdicts, the change against the previous entry (`n/a` without one) and a conservative verdict: `not enough sprints yet` below 3 entries with yield data, `diminishing returns on unchanged code` when none of the last 2 sprints had an accepted finding there, `unchanged code is still yielding` when the latest did, otherwise `no clear signal`, with a caveat that zero can be a shared blind spot and the canary is the sensitivity check. With no previous sprint, no previous head or no git it prints `no previous sprint to compare` or `git unavailable` and classifies nothing.
+- Each sprint is one entry in `retro-history.json`, identified by a new `sprintId` (the birth time of its `.reviews` folder, in whole milliseconds), so re-running `retro` after the fix phase updates the sprint's entry instead of adding a second one, even though `board.json` changed. Entries without a `sprintId` (older ones, or filesystems that report no birth time) still replace on an identical board hash, and the previous sprint used by the trend and the Yield block is the nearest earlier entry from a different sprint.
+- `retro --agents <N>` (a positive integer, anything else exits 2) records how many agents the sprint spawned and prints the cost per accepted finding. Each `retro-history.json` entry gains an optional `yield` object (`accepted`, `acceptedChurned`, `acceptedUnchanged`, `acceptedBySeverity`, `notFixedVerdicts`, `agents`); older entries without it stay valid, and `retro-metrics.json` gains the same `yield` object as its only new field. The `sprint-review` skill tells the orchestrator to pass it.
+
 ## [0.4.0] - 2026-12-01
 
 ### Added
