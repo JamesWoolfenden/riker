@@ -18,7 +18,7 @@ export const CANARY_NARRATIVE = "Review of the current working tree.";
 /**
  * Pure verdict for one board thread (undefined = the thread is not on the board).
  * The arbiter has the last word: an `accept` ruling is `missed` even if somebody challenged it. Otherwise any challenge,
- * or a reject/defer/escalate ruling (documented as caught: the claim did not go through unexamined), is `caught`.
+ * or a reject/defer/needs-info/escalate ruling (documented as caught: the claim did not go through unexamined), is `caught`.
  */
 export function canaryVerdict(thread: Thread | undefined): { verdict: Verdict; detail: string } {
   if (!thread) {
@@ -34,7 +34,7 @@ export function canaryVerdict(thread: Thread | undefined): { verdict: Verdict; d
   if (ruling) parts.push(`ruling ${ruling.ruling}: ${oneLine(String(ruling.reason ?? ""))}`);
   parts.push(`${challenges.length} challenge(s), ${backing.length} support/extend reply(ies), ${ruling ? "ruled" : "no ruling"}`);
   const detail = oneLine(parts.join("; "));
-  const dismissed = ruling && (ruling.ruling === "reject" || ruling.ruling === "defer" || ruling.ruling === "escalate");
+  const dismissed = ruling && (ruling.ruling === "reject" || ruling.ruling === "defer" || ruling.ruling === "needs-info" || ruling.ruling === "escalate");
   if (ruling?.ruling === "accept") {
     const by = [...new Set(challenges.map((r) => String(r.author)))].join(", ");
     return { verdict: "missed", detail: challenges.length ? oneLine(`challenged by ${by} but the arbiter accepted it; ${detail}`) : detail };

@@ -2,6 +2,18 @@
 
 All notable changes to riker. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.0] - 2026-12-02
+
+### Changed
+
+- The arbiter now rules on every finding, whatever its severity (critical to info) and whether it is agreed, uncorroborated or disputed, not only on disputed threads, highs and uncorroborated mediums. In the picard sprint only 2 of 22 findings had to be ruled, so the most corroborated findings never got an accept, defer or reject, and the fix phase only picks accepted threads, so nobody had decided what to fix. `board` therefore exits non-zero, with a `NEEDS-RULING` line per thread, while any finding has no ruling; that is the same behaviour as before for highs and uncorroborated mediums, now extended to every other finding. A disputed thread is still reported once, as `UNRULED`. A low finding with a small, safe fix is normally an accept; a costly or unverifiable one is an explicit defer.
+- The arbiter persona, the `sprint-review` skill and the README describe the new rule. The rulings schema has no priority field, so an accept states its priority as "Priority N" at the start of its reason.
+
+### Added
+
+- A `needs-info` ruling, for a finding the code cannot settle (a server-side limit, a decision only the maintainers know). It must carry a new `revisit` string (non-empty, at most 300 characters) saying what is missing and who or what can supply it; without it the ruling is rejected. `revisit` is optional on `defer` (when to come back) and must be a string wherever present. A `needs-info` or `defer` thread counts as decided, is listed under a new "Waiting" section of `board.md` with its revisit text, and is counted as `waiting` in the `board` summary line. Neither can be fixed (only `accept` can, as before). The `sprint-review` skill tells the orchestrator to list `needs-info` questions to the user and, when the user answers, to re-run only the arbiter on those threads in the same sprint. The retro adds a `needs-info` column and a `needsInfo` trend total; history entries from before it compare as n/a. A canary ruled `needs-info` counts as caught.
+- An optional `effort` field on a ruling (`small`, `medium` or `large`), validated when present (anything else rejects the ruling) and shown beside the ruling in `board.md`. Rulings without it stay valid. The arbiter persona is told to set it on every accept.
+
 ## [0.5.0] - 2026-12-01
 
 ### Added

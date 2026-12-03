@@ -78,7 +78,7 @@ async function boardRepo(files: string[]) {
   return dir;
 }
 const boardText = async (dir: string) => (await processBoard(dir), await readFile(join(dir, ".reviews", "board.md"), "utf8"));
-const section = (md: string, file: string) => md.split("\n## ").find((s) => s.includes(`T-${file}`)) ?? "";
+const section = (md: string, file: string) => md.split("\n## ").find((s) => !s.startsWith("Needs a ruling") && s.includes(`T-${file}`)) ?? "";
 
 test("toolsCovering returns only the tools that ran and apply to the file's extension", () => {
   assert.deepEqual(toolsCovering(["gosec"], "a/b.go"), ["gosec"]);

@@ -7,7 +7,7 @@ after(cleanupTmp);
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { computeMetrics, describeTrend, processRetro as processRetroRaw, sprintIdFor, validateProposals } from "../src/retro.ts";
+import { computeMetrics, describeTrend, processRetro as processRetroRaw, sprintIdFor, trendTotals, validateProposals } from "../src/retro.ts";
 
 // every retro run must report its trend, so a missing trend fails at this assertion rather than as a TypeError in a later test
 const processRetro = async (dir: string, personas: string, opts: any = {}): Promise<any> => {
@@ -243,7 +243,7 @@ test("trend: the first sprint records an entry and says so", async () => {
   assert.ok(e.head === null || /^[0-9a-f]{40}$/.test(e.head), String(e.head));
   assert.match(e.boardHash, /^[0-9a-f]{40}$/);
   assert.deepEqual(e.totals, {
-    findings: 3, accept: 1, reject: 1, defer: 0, uncorroborated: 0, agreed: 1, challenges: 1, repliesWritten: 1,
+    findings: 3, accept: 1, reject: 1, defer: 0, needsInfo: 0, uncorroborated: 0, agreed: 1, challenges: 1, repliesWritten: 1,
     rejectedPosts: 1, goneAnchors: 1, relocatedAnchors: 1, fixesVerified: 1, fixesUnverified: 0, reopened: 0,
   });
   assert.equal(e.canary, null);
@@ -637,4 +637,31 @@ test("sprint id: replacing never compares an entry with itself, and the previous
   assert.equal(hist[2].totals.findings, 1);
   assert.ok(r.trend.lines.includes("findings 12 -> 1 (-11) n/a"), r.trend.lines.join("\n"));
   assert.ok(r.trend.yieldLines.some((l: string) => l === "change since the previous sprint: accepted 4 -> 1 (-3), unchanged 0 -> 1 (+1)"), r.trend.yieldLines.join("\n"));
+});
+
+test("needs-info: retro counts it per persona and in the totals, and an old history entry without it compares as n/a", async () => {
+  const { dir } = await setupTracked();
+  const board = JSON.parse(await readFile(join(dir, "board.json"), "utf8"));
+  board.threads[1].ruling = { target: "qa:B", ruling: "needs-info", reason: "r", revisit: "ask the platform team about the body limit" };
+  board.threads[1].state = "ruled";
+  await writeFile(join(dir, "board.json"), JSON.stringify(board));
+  const m = await computeMetrics(dir);
+  assert.equal(m.personas.qa.rulings["needs-info"], 1);
+  const totals = trendTotals(m, board.threads);
+  assert.equal(totals.needsInfo, 1);
+  assert.equal(totals.defer, 0);
+
+  // an entry written before the total existed: no throw, shown as n/a, other lines unchanged
+  const old: any = { at: "t", head: null, boardHash: "o", totals: { ...zeroTotals, findings: 3 }, canary: null };
+  const cur: any = { at: "t2", head: null, boardHash: "c", totals, canary: null };
+  const lines = describeTrend(old, cur);
+  assert.equal(lines.find((x) => x.startsWith("needsInfo ")), "needsInfo n/a -> 1 n/a");
+  assert.ok(lines.some((x) => x.startsWith("defer 0 -> 0")), lines.join("\n"));
+  // both entries have it: a plain delta, n/a direction
+  assert.equal(describeTrend({ ...old, totals: { ...old.totals, needsInfo: 2 } }, cur).find((x) => x.startsWith("needsInfo ")), "needsInfo 2 -> 1 (-1) n/a");
+  // a whole retro run over an old history file on disk
+  await writeFile(join(dir, "retro-history.json"), JSON.stringify([{ at: "t", head: null, boardHash: "o", totals: { findings: 3, accept: 1 }, canary: null }]));
+  const r = await processRetro(dir, join(dir, "..", "personas"));
+  assert.ok(r.trend.lines.includes("needsInfo n/a -> 1 n/a"), r.trend.lines.join("\n"));
+  assert.match(await readFile(r.mdPath, "utf8"), /\| needs-info \|/);
 });

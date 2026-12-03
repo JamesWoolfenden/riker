@@ -6,7 +6,9 @@ import { hitsNear, crosscheckPath, toolsCovering, currentHead, type ToolHit } fr
 
 export const REPLY_KINDS = ["challenge", "support", "extend", "verified", "not-fixed"] as const;
 export const FIX_STATUSES = ["fixed", "fixed-unverified", "skipped"] as const;
-export const RULINGS = ["accept", "reject", "defer", "escalate"] as const;
+export const RULINGS = ["accept", "reject", "defer", "needs-info", "escalate"] as const;
+export const REVISIT_MAX = 300;
+export const EFFORTS = ["small", "medium", "large"] as const;
 
 type Anchor = { file: string; line: number; evidence: string };
 
@@ -23,6 +25,9 @@ export interface Ruling {
   target: string;
   ruling: (typeof RULINGS)[number];
   reason: string;
+  effort?: (typeof EFFORTS)[number];
+  /** needs-info: what is missing and who can supply it (required); defer: when to come back (optional) */
+  revisit?: string;
   anchor?: Anchor;
 }
 export interface Fix {
@@ -215,9 +220,14 @@ export async function processBoard(
     if (!t) errors.push(noFinding(r?.target));
     if (!RULINGS.includes(r?.ruling)) errors.push(`ruling: must be one of ${RULINGS.join(", ")}`);
     if (typeof r?.reason !== "string" || r.reason.trim() === "") errors.push("reason: required");
+    if (r?.effort !== undefined && !EFFORTS.includes(r.effort)) errors.push(`effort: must be one of ${EFFORTS.join(", ")} when present`);
+    if (r?.revisit !== undefined && typeof r.revisit !== "string") errors.push("revisit: must be a string when present");
+    else if (r?.ruling === "needs-info" && (typeof r?.revisit !== "string" || r.revisit.trim() === "")) {
+      errors.push("revisit: a needs-info ruling must say what information is missing and who or what can supply it");
+    } else if (typeof r?.revisit === "string" && r.revisit.length > REVISIT_MAX) errors.push(`revisit: at most ${REVISIT_MAX} characters`);
     if (r?.anchor) errors.push(...(await checkAnchorField(r.anchor, `ruling|${r?.target}|${r?.reason}`)));
     if (errors.length) rejected.push({ author: "arbiter", index, errors });
-    else t!.ruling = { target: r.target, ruling: r.ruling, reason: r.reason, ...(r.anchor ? { anchor: r.anchor } : {}) };
+    else t!.ruling = { target: r.target, ruling: r.ruling, reason: r.reason, ...(r.effort !== undefined ? { effort: r.effort } : {}), ...(typeof r.revisit === "string" && r.revisit.trim() !== "" ? { revisit: r.revisit } : {}), ...(r.anchor ? { anchor: r.anchor } : {}) };
   }
 
   // Fixes recorded by the developer persona. Only arbiter-accepted findings can be fixed,
@@ -360,11 +370,14 @@ function addFixKeys(known: Set<string>, t: Thread): void {
 
 const one = (s: unknown) => String(s).replace(/\s+/g, " ").replace(/`/g, "'").trim();
 
-/** Threads the arbiter promised to rule on but has not: every high finding, and every uncorroborated medium or higher. Disputed ones are reported separately as UNRULED. */
+/** Threads the arbiter has not ruled on: every finding, whatever its severity or state (agreed or uncorroborated). Disputed ones are reported separately as UNRULED. */
 export function needsRuling(threads: Thread[]): Thread[] {
-  return threads.filter(
-    (t) => !t.ruling && !t.fix && t.state !== "disputed-unruled" && (t.finding.severity === "high" || t.finding.severity === "critical" || (t.state === "uncorroborated" && t.finding.severity === "medium")),
-  );
+  return threads.filter((t) => !t.ruling && !t.fix && t.state !== "disputed-unruled");
+}
+
+/** Threads ruled `needs-info` or `defer`: decided, but waiting for an answer or a later sprint. */
+export function waitingThreads(threads: Thread[]): Thread[] {
+  return threads.filter((t) => t.ruling?.ruling === "needs-info" || t.ruling?.ruling === "defer");
 }
 
 export function renderBoard(threads: Thread[]): string {
@@ -377,6 +390,12 @@ export function renderBoard(threads: Thread[]): string {
   const pending = needsRuling(threads);
   if (pending.length) {
     out.push("## Needs a ruling", "", ...pending.map((t) => `- NEEDS-RULING ${one(t.id)}`), "");
+  }
+  const waiting = waitingThreads(threads);
+  if (waiting.length) {
+    out.push("## Waiting", "", "Decided, but not for this sprint: each needs an answer or a later date.", "");
+    for (const t of waiting) out.push(`- ${one(t.id)} (${t.ruling!.ruling}): ${t.ruling!.revisit ? one(t.ruling!.revisit) : "no revisit text given"}`);
+    out.push("");
   }
   for (const t of threads) {
     const f = t.finding;
@@ -403,7 +422,7 @@ export function renderBoard(threads: Thread[]): string {
       out.push("", `**Fix (${t.fix.status}):** ${one(t.fix.summary)}${where}${test}`);
       if (t.fix.testCommand) out.push(`  - test command: ${one(t.fix.testCommand)}`);
     }
-    if (t.ruling) out.push("", `**Ruling: ${t.ruling.ruling}** - ${one(t.ruling.reason)}`);
+    if (t.ruling) out.push("", `**Ruling: ${t.ruling.ruling}${t.ruling.effort ? ` (effort: ${t.ruling.effort})` : ""}** - ${one(t.ruling.reason)}`);
     out.push("");
   }
   return out.join("\n");

@@ -1,6 +1,6 @@
 import { resolve, join } from "node:path";
 import { processDraft } from "./draft.ts";
-import { processBoard, needsRuling } from "./board.ts";
+import { processBoard, needsRuling, waitingThreads } from "./board.ts";
 import { processRetro } from "./retro.ts";
 import { plantCanary, reportCanary } from "./canary.ts";
 import { access } from "node:fs/promises";
@@ -122,7 +122,7 @@ async function board(repoRoot: string, trustGone: boolean): Promise<number> {
   const r = await processBoard(resolve(repoRoot), undefined, { trustGone });
   const n = (s: string) => r.threads.filter((t) => t.state === s).length;
   const pending = needsRuling(r.threads);
-  console.log(`${r.threads.length} findings: ${n("agreed")} corroborated, ${n("uncorroborated")} uncorroborated, ${n("ruled")} ruled, ${n("disputed-unruled")} disputed-unruled, ${n("fixed-unverified")} fixed-unverified, ${n("verified")} verified, ${n("reopened")} reopened, ${pending.length} needs-ruling`);
+  console.log(`${r.threads.length} findings: ${n("agreed")} corroborated, ${n("uncorroborated")} uncorroborated, ${n("ruled")} ruled, ${n("disputed-unruled")} disputed-unruled, ${n("fixed-unverified")} fixed-unverified, ${n("verified")} verified, ${n("reopened")} reopened, ${pending.length} needs-ruling, ${waitingThreads(r.threads).length} waiting`);
   for (const x of r.rejected) console.log(`REJECTED ${x.author} #${x.index}:\n  - ${x.errors.join("\n  - ")}`);
   for (const t of r.threads.filter((t) => t.state === "disputed-unruled")) console.log(`UNRULED ${t.id}`);
   for (const t of pending) console.log(`NEEDS-RULING ${t.id}`);

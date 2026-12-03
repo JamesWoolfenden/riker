@@ -526,7 +526,7 @@ async function severityRoot(findings: object[]) {
   return root;
 }
 
-test("needs-ruling: uncorroborated medium and high findings without a ruling fail the board; low does not", async () => {
+test("needs-ruling: uncorroborated findings of any severity without a ruling fail the board", async () => {
   const mk = (title: string, severity: string, line: number, evidence: string) => ({ ...f, title, severity, line, evidence });
   const root = await severityRoot([mk("Med", "medium", 12, 'exec.Command("sh", "-c", userInput)')]);
   let p = runBoard(root);
@@ -542,14 +542,65 @@ test("needs-ruling: uncorroborated medium and high findings without a ruling fai
 
   const low = await severityRoot([mk("Low", "low", 12, 'exec.Command("sh", "-c", userInput)')]);
   p = runBoard(low);
-  assert.equal(p.code, 0, p.out);
-  assert.ok(!p.out.includes("NEEDS-RULING"), p.out);
+  assert.equal(p.code, 1, p.out);
+  assert.ok(p.out.includes("NEEDS-RULING reliability:Low"), p.out);
 
   const high = await severityRoot([mk("Hi", "high", 12, 'exec.Command("sh", "-c", userInput)')]);
   await writeFile(join(high, ".reviews", "qa", "replies.json"), JSON.stringify({ replies: [{ target: "reliability:Hi", kind: "support", body: "yes", anchor: { file: "main.go", line: 12, evidence: "exec.Command" } }] }));
   p = runBoard(high);
   assert.equal(p.code, 1, p.out);
   assert.ok(p.out.includes("NEEDS-RULING reliability:Hi"), p.out);
+});
+
+test("needs-ruling: every finding needs a ruling, agreed or not, of any severity; a disputed one is reported once, as UNRULED; effort is validated and shown", async () => {
+  const mk = (title: string, severity: string) => ({ ...f, title, severity, rule: `REL-${title}`, line: 12, evidence: 'exec.Command("sh", "-c", userInput)' });
+  const support = (title: string) => ({ target: `reliability:${title}`, kind: "support", body: "yes", anchor: { file: "main.go", line: 12, evidence: "exec.Command" } });
+  const challenge = (title: string) => ({ ...support(title), kind: "challenge", body: "wrong", counter: "crlf.go:5 guards it" });
+
+  const root = await severityRoot([mk("AgreedMed", "medium"), mk("AgreedLow", "low"), mk("LoneInfo", "info"), mk("DisputedMed", "medium")]);
+  await writeFile(join(root, ".reviews", "qa", "replies.json"), JSON.stringify({ replies: [support("AgreedMed"), support("AgreedLow"), challenge("DisputedMed")] }));
+  const r = await processBoard(root);
+  assert.equal(r.rejected.length, 0, JSON.stringify(r.rejected));
+  const state = (id: string) => r.threads.find((t) => t.id === id)?.state;
+  assert.equal(state("reliability:AgreedMed"), "agreed");
+  assert.equal(state("reliability:AgreedLow"), "agreed");
+  assert.equal(state("reliability:LoneInfo"), "uncorroborated");
+  assert.equal(state("reliability:DisputedMed"), "disputed-unruled");
+  assert.deepEqual(needsRuling(r.threads).map((t) => t.id).sort(), ["reliability:AgreedLow", "reliability:AgreedMed", "reliability:LoneInfo"]);
+
+  let p = runBoard(root);
+  assert.equal(p.code, 1, p.out);
+  for (const id of ["AgreedMed", "AgreedLow", "LoneInfo"]) assert.ok(p.out.includes(`NEEDS-RULING reliability:${id}`), p.out);
+  assert.ok(!p.out.includes("NEEDS-RULING reliability:DisputedMed"), p.out);
+  assert.equal(p.out.split("UNRULED reliability:DisputedMed").length - 1, 1, p.out);
+  assert.ok(p.out.includes("3 needs-ruling"), p.out);
+  assert.ok((await readFile(join(root, ".reviews", "board.md"), "utf8")).includes("NEEDS-RULING reliability:AgreedLow"));
+
+  // a bad effort rejects the ruling, so the thread still needs one
+  const rule = (target: string, ruling: string, reason: string, extra: object = {}) => ({ target, ruling, reason, ...extra });
+  const write = (rulings: object[]) => writeFile(join(root, ".reviews", "arbiter", "rulings.json"), JSON.stringify({ rulings }));
+  await write([rule("reliability:AgreedMed", "accept", "Priority 1: fix first", { effort: "huge" })]);
+  p = runBoard(root);
+  assert.ok(p.out.includes("effort"), p.out);
+  assert.ok(p.out.includes("NEEDS-RULING reliability:AgreedMed"), p.out);
+
+  // ruling clears NEEDS-RULING per thread; rulings without effort stay valid; the dispute still fails the board
+  await write([rule("reliability:AgreedMed", "accept", "Priority 1: fix first", { effort: "small" }), rule("reliability:AgreedLow", "defer", "costly")]);
+  p = runBoard(root);
+  assert.equal(p.code, 1, p.out);
+  assert.ok(!p.out.includes("NEEDS-RULING reliability:AgreedMed") && !p.out.includes("NEEDS-RULING reliability:AgreedLow"), p.out);
+  assert.ok(p.out.includes("NEEDS-RULING reliability:LoneInfo"), p.out);
+  assert.ok((await readFile(join(root, ".reviews", "board.md"), "utf8")).includes("**Ruling: accept (effort: small)**"));
+
+  await write([
+    rule("reliability:AgreedMed", "accept", "Priority 1: fix first", { effort: "small" }),
+    rule("reliability:AgreedLow", "defer", "costly"),
+    rule("reliability:LoneInfo", "reject", "noise"),
+    rule("reliability:DisputedMed", "reject", "guarded"),
+  ]);
+  p = runBoard(root);
+  assert.equal(p.code, 0, p.out);
+  assert.ok(!p.out.includes("NEEDS-RULING") && !p.out.includes("UNRULED"), p.out);
 });
 
 test("uncorroborated state: extend moves to agreed, skipped fix stays ruled, fixed-unverified stays unverified, summary spacing", async () => {
@@ -767,4 +818,72 @@ test("counter-trace through a junction pointing inside the repo still works", as
   await symlink(join(root, "sub"), join(root, "inlnk"), "junction");
   const r = await challenge("main.go:12 is guarded by inlnk/x.txt:2");
   assert.equal(r.rejected.length, 0);
+});
+
+test("needs-info: it requires a revisit (1 to 300 characters), clears NEEDS-RULING and is listed under Waiting; defer shows its optional revisit", async () => {
+  const mk = (title: string) => ({ ...f, title, rule: `REL-${title}`, severity: "medium", line: 12, evidence: 'exec.Command("sh", "-c", userInput)' });
+  const root = await severityRoot([mk("Limit"), mk("Later"), mk("Plain")]);
+  const write = (rulings: object[]) => writeFile(join(root, ".reviews", "arbiter", "rulings.json"), JSON.stringify({ rulings }));
+  const rule = (title: string, ruling: string, extra: object = {}) => ({ target: `reliability:${title}`, ruling, reason: "why", ...extra });
+  const errorsFor = async (rulings: object[]) => {
+    await write(rulings);
+    const r = await processBoard(root);
+    return { r, errors: r.rejected.flatMap((x) => x.errors) };
+  };
+
+  for (const bad of [{}, { revisit: "" }, { revisit: "   " }, { revisit: "x".repeat(301) }, { revisit: 5 }]) {
+    const { r, errors } = await errorsFor([rule("Limit", "needs-info", bad)]);
+    assert.equal(r.rejected.length, 1, JSON.stringify(bad));
+    assert.ok(errors.some((e) => e.startsWith("revisit")), errors.join("; "));
+    assert.ok(needsRuling(r.threads).some((t) => t.id === "reliability:Limit"));
+  }
+  assert.ok((await errorsFor([rule("Limit", "needs-info")])).errors.join(" ").includes("who or what can supply it"));
+  // a defer with a non-string revisit is a shape error; elsewhere a string revisit is harmless
+  assert.equal((await errorsFor([rule("Later", "defer", { revisit: 7 })])).r.rejected.length, 1);
+  assert.equal((await errorsFor([rule("Plain", "reject", { revisit: "ignored" })])).r.rejected.length, 0);
+
+  const { r, errors } = await errorsFor([
+    rule("Limit", "needs-info", { revisit: "x".repeat(300) }),
+    rule("Later", "defer", { revisit: "next sprint, once the migration lands" }),
+    rule("Plain", "defer"),
+  ]);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(needsRuling(r.threads), []);
+  const md = await readFile(join(root, ".reviews", "board.md"), "utf8");
+  assert.ok(md.includes("## Waiting"), md);
+  assert.ok(md.includes(`- reliability:Limit (needs-info): ${"x".repeat(300)}`), md);
+  assert.ok(md.includes("- reliability:Later (defer): next sprint, once the migration lands"), md);
+  assert.ok(md.includes("- reliability:Plain (defer): no revisit text given"), md);
+  const p = runBoard(root);
+  assert.equal(p.code, 0, p.out);
+  assert.ok(p.out.includes("0 needs-ruling, 3 waiting"), p.out);
+  assert.ok(!md.includes("NEEDS-RULING"));
+
+  // old rulings (no revisit) and a board with nothing waiting stay as they were
+  await write([rule("Limit", "reject"), rule("Later", "accept"), rule("Plain", "escalate")]);
+  const again = await processBoard(root);
+  assert.equal(again.rejected.length, 0);
+  assert.ok(!(await readFile(join(root, ".reviews", "board.md"), "utf8")).includes("## Waiting"));
+});
+
+test("fix targets: only accept can be fixed; reject, defer, needs-info and escalate are refused", async () => {
+  const mk = (title: string) => ({ ...f, title, rule: `REL-${title}`, line: 12, evidence: 'exec.Command("sh", "-c", userInput)' });
+  const titles = ["Acc", "Rej", "Def", "Info", "Esc"];
+  const root = await severityRoot(titles.map(mk));
+  const t = (title: string) => `reliability:${title}`;
+  await writeFile(join(root, ".reviews", "arbiter", "rulings.json"), JSON.stringify({ rulings: [
+    { target: t("Acc"), ruling: "accept", reason: "r" },
+    { target: t("Rej"), ruling: "reject", reason: "r" },
+    { target: t("Def"), ruling: "defer", reason: "r", revisit: "later" },
+    { target: t("Info"), ruling: "needs-info", reason: "r", revisit: "ask ops" },
+    { target: t("Esc"), ruling: "escalate", reason: "r" },
+  ] }));
+  const anchor = { file: "main.go", line: 12, evidence: "exec.Command" };
+  await writeFile(join(root, ".reviews", "developer", "fixes.json"), JSON.stringify({ fixes: titles.map((title) => ({ target: t(title), status: "fixed", summary: "s", testCommand: "npm test", anchor, test: anchor })) }));
+  const r = await processBoard(root);
+  assert.deepEqual(r.rejected.map((x) => x.errors[0].slice(0, 6)), ["target", "target", "target", "target"]);
+  assert.equal(r.rejected.length, 4);
+  assert.ok(r.threads.find((x) => x.id === t("Acc"))?.fix);
+  for (const title of titles.slice(1)) assert.equal(r.threads.find((x) => x.id === t(title))?.fix, undefined, title);
+  assert.ok(r.rejected.every((x) => x.errors.some((e) => e.includes("only findings the arbiter accepted can be fixed"))));
 });

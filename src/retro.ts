@@ -106,7 +106,10 @@ export async function computeMetrics(reviewsDir: string): Promise<Metrics> {
 }
 
 export interface TrendTotals {
-  findings: number; accept: number; reject: number; defer: number; uncorroborated: number; agreed: number; challenges: number;
+  findings: number; accept: number; reject: number; defer: number;
+  /** absent in history entries written before 0.6.0 */
+  needsInfo: number;
+  uncorroborated: number; agreed: number; challenges: number;
   repliesWritten: number; rejectedPosts: number; goneAnchors: number; relocatedAnchors: number; fixesVerified: number; fixesUnverified: number; reopened: number;
 }
 /** What a sprint's accepted findings say about whether more sprints on the same code still pay off. */
@@ -145,7 +148,7 @@ export function previousSprint(history: HistoryEntry[]): HistoryEntry | undefine
 }
 
 const TOTAL_KEYS: (keyof TrendTotals)[] = [
-  "findings", "accept", "reject", "defer", "uncorroborated", "agreed", "challenges", "repliesWritten",
+  "findings", "accept", "reject", "defer", "needsInfo", "uncorroborated", "agreed", "challenges", "repliesWritten",
   "rejectedPosts", "goneAnchors", "relocatedAnchors", "fixesVerified", "fixesUnverified", "reopened",
 ];
 /** which direction is better, only where it is unambiguous; everything else is reported as n/a */
@@ -169,6 +172,7 @@ export function trendTotals(metrics: Metrics, threads: Thread[]): TrendTotals {
     accept: sum((p) => p.rulings.accept ?? 0),
     reject: sum((p) => p.rulings.reject ?? 0),
     defer: sum((p) => p.rulings.defer ?? 0),
+    needsInfo: sum((p) => p.rulings["needs-info"] ?? 0),
     uncorroborated: state("uncorroborated"),
     agreed: state("agreed"),
     challenges: sum((p) => p.challengesReceived),
@@ -190,8 +194,13 @@ export function describeTrend(prev: HistoryEntry | undefined, cur: HistoryEntry)
   const lines: string[] = [];
   for (const k of TOTAL_KEYS) {
     const a = num(prev.totals?.[k]);
-    const b = cur.totals[k];
+    const b = num(cur.totals[k]);
     const d = b - a;
+    if (k === "needsInfo" && (prev.totals?.[k] === undefined || cur.totals[k] === undefined)) {
+      // an entry from before this total existed has nothing to compare with
+      lines.push(`${k} ${prev.totals?.[k] === undefined ? "n/a" : a} -> ${cur.totals[k] === undefined ? "n/a" : b} n/a`);
+      continue;
+    }
     const dir = BETTER[k];
     if (SHARE_KEYS.includes(k)) {
       // an entry from before the field existed has no usable finding count: compare as n/a
@@ -466,10 +475,10 @@ const one = (s: string) => s.replace(/\s+/g, " ").replace(/`/g, "'").trim();
 
 export function renderRetro(metrics: Metrics, proposals: Proposal[], trendLines?: string[], yieldLines?: string[]): string {
   const out = ["# Sprint retro", "", `${metrics.threads} findings across ${Object.keys(metrics.personas).length} personas.`, "", "## Metrics", ""];
-  out.push("| persona | findings | accept | reject | defer | uncontested | challenged | fixes | rejected posts | relocated | gone |", "|---|---|---|---|---|---|---|---|---|---|---|");
+  out.push("| persona | findings | accept | reject | defer | needs-info | uncontested | challenged | fixes | rejected posts | relocated | gone |", "|---|---|---|---|---|---|---|---|---|---|---|---|");
   for (const [name, m] of Object.entries(metrics.personas)) {
     const fx = Object.entries(m.fixes).map(([k, v]) => `${k}:${v}`).join(" ") || "-";
-    out.push(`| ${name} | ${m.findings} | ${m.rulings.accept ?? 0} | ${m.rulings.reject ?? 0} | ${m.rulings.defer ?? 0} | ${m.uncontested} | ${m.challengesReceived} | ${fx} | ${m.rejectedPosts} | ${m.relocatedAnchors} | ${m.goneAnchors} |`);
+    out.push(`| ${name} | ${m.findings} | ${m.rulings.accept ?? 0} | ${m.rulings.reject ?? 0} | ${m.rulings.defer ?? 0} | ${m.rulings["needs-info"] ?? 0} | ${m.uncontested} | ${m.challengesReceived} | ${fx} | ${m.rejectedPosts} | ${m.relocatedAnchors} | ${m.goneAnchors} |`);
   }
   const t = metrics.total;
   out.push("", `Totals: ${t.rejectedPosts} rejected posts, ${t.relocatedAnchors} relocated anchors, ${t.goneAnchors} anchors whose evidence was fixed away, ${t.reopened} reopened fixes, ledger of ${t.ledgerSize} accepted posts.`, "");
