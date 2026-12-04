@@ -243,7 +243,7 @@ test("trend: the first sprint records an entry and says so", async () => {
   assert.ok(e.head === null || /^[0-9a-f]{40}$/.test(e.head), String(e.head));
   assert.match(e.boardHash, /^[0-9a-f]{40}$/);
   assert.deepEqual(e.totals, {
-    findings: 3, accept: 1, reject: 1, defer: 0, needsInfo: 0, uncorroborated: 0, agreed: 1, challenges: 1, repliesWritten: 1,
+    findings: 3, accept: 1, reject: 1, defer: 0, needsInfo: 0, unruled: 1, uncorroborated: 0, agreed: 1, challenges: 1, repliesWritten: 1,
     rejectedPosts: 1, goneAnchors: 1, relocatedAnchors: 1, fixesVerified: 1, fixesUnverified: 0, reopened: 0,
   });
   assert.equal(e.canary, null);
@@ -436,8 +436,9 @@ test("yield: accepted findings are classified churned or unchanged against the p
   assert.ok(y, "the history entry must carry a yield field");
   assert.deepEqual(y, {
     accepted: 6, acceptedChurned: 3, acceptedUnchanged: 3,
-    acceptedBySeverity: { critical: 0, high: 1, medium: 2, low: 3, info: 0 }, notFixedVerdicts: 1, agents: null,
+    acceptedBySeverity: { critical: 0, high: 1, medium: 2, low: 3, info: 0 }, notFixedVerdicts: 1, agents: null, baseline: "current-tree",
   });
+  assert.match(await retroMd(dir), /baseline: the current tree \(no \.reviews\/sprint-start\.json\), so the churned number may include this sprint's own edits/);
   assert.ok(r.trend.yieldLines.length > 0);
   const m = JSON.parse(await readFile(join(dir, "retro-metrics.json"), "utf8"));
   assert.deepEqual(m.yield, y);
@@ -664,4 +665,155 @@ test("needs-info: retro counts it per persona and in the totals, and an old hist
   const r = await processRetro(dir, join(dir, "..", "personas"));
   assert.ok(r.trend.lines.includes("needsInfo n/a -> 1 n/a"), r.trend.lines.join("\n"));
   assert.match(await readFile(r.mdPath, "utf8"), /\| needs-info \|/);
+});
+
+// ---- yield baseline: the tree the reviewers read, not the tree after the fix phase ----
+
+const cliPath = join(import.meta.dirname, "..", "src", "cli.ts");
+const lines20 = (p: string) => Array.from({ length: 20 }, (_, i) => `${p}${i + 1}`);
+const replaceLine = (list: string[], n: number, text: string) => list.map((l, i) => (i + 1 === n ? text : l));
+
+/**
+ * previous sprint's head A (a.txt and f.txt, 20 lines each); sprint start = commit B (a.txt line 3 changed) plus an uncommitted
+ * edit of f.txt line 9; then `snapshot` (the sprint-start record); then the fix phase edits a.txt line 5 (committed, so HEAD
+ * moves) and line 8 (uncommitted) and the snapshot is re-taken.
+ */
+async function sprintRepo(opts: { snapshot?: boolean } = {}) {
+  const root = await mkdtemp(join(tmpdir(), "baseline-"));
+  const dir = join(root, ".reviews");
+  await mkdir(join(dir, "retro"), { recursive: true });
+  const personas = join(root, "personas");
+  await mkdir(personas);
+  const a = lines20("a");
+  await writeFile(join(root, "a.txt"), a.join("\n") + "\n");
+  await writeFile(join(root, "f.txt"), lines20("f").join("\n") + "\n");
+  gitIn(root, "init", "-q");
+  gitIn(root, "add", "a.txt", "f.txt");
+  gitIn(root, "commit", "-q", "-m", "A");
+  const headA = gitIn(root, "rev-parse", "HEAD");
+  await writeFile(join(root, "a.txt"), replaceLine(a, 3, "B-CHANGED-3").join("\n") + "\n");
+  gitIn(root, "commit", "-q", "-a", "-m", "B");
+  const headB = gitIn(root, "rev-parse", "HEAD");
+  await writeFile(join(root, "f.txt"), replaceLine(lines20("f"), 9, "DIRTY-AT-START").join("\n") + "\n");
+  if (opts.snapshot !== false) {
+    const r = spawnSync(process.execPath, [cliPath, "snapshot", root], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+  }
+  // the fix phase
+  const afterB = replaceLine(replaceLine(a, 3, "B-CHANGED-3"), 5, "FIX-5");
+  await writeFile(join(root, "a.txt"), afterB.join("\n") + "\n");
+  gitIn(root, "commit", "-q", "-m", "fix 5", "--", "a.txt");
+  await writeFile(join(root, "a.txt"), replaceLine(afterB, 8, "FIX-8").join("\n") + "\n");
+  if (opts.snapshot !== false) {
+    const r = spawnSync(process.execPath, [cliPath, "snapshot", root], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+  }
+  await writeFile(join(dir, "retro-history.json"), JSON.stringify([histEntry(1, headA)]));
+  await writeBoard(dir, [
+    aThread("qa", "fixed-in-sprint-5", "a.txt", 5),
+    aThread("qa", "fixed-in-sprint-8", "a.txt", 8),
+    aThread("qa", "untouched-9", "a.txt", 9),
+    aThread("qa", "changed-between-sprints-3", "a.txt", 3),
+    aThread("qa", "dirty-at-start-2", "f.txt", 2),
+  ]);
+  return { root, dir, personas, headA, headB };
+}
+
+test("yield baseline: the sprint's own fix edits do not make a finding churned; changes before the sprint and dirty-at-start files do", async () => {
+  const { dir, personas, headB } = await sprintRepo();
+  const start = JSON.parse(await readFile(join(dir, "sprint-start.json"), "utf8"));
+  assert.equal(start.head, headB);
+  assert.deepEqual(Object.keys(start.files), ["f.txt"]);
+  await processRetro(dir, personas);
+  const e = await lastEntry(dir);
+  assert.equal(e.yield.baseline, "sprint-start");
+  assert.equal(e.yield.accepted, 5);
+  assert.equal(e.yield.acceptedChurned, 2, JSON.stringify(e.yield));
+  assert.equal(e.yield.acceptedUnchanged, 3, JSON.stringify(e.yield));
+  const md = await retroMd(dir);
+  assert.match(md, /accepted this sprint: 5 \(2 in churned code, 3 in unchanged code\)/);
+  assert.match(md, /unchanged-code findings: qa:fixed-in-sprint-5, qa:fixed-in-sprint-8, qa:untouched-9(?!\w)/);
+  assert.match(md, /baseline: the tree when the sprint started \([0-9a-f]{8}\)/);
+  assert.match(md, /already modified or untracked then counts as churned as a whole file/);
+  assert.ok(!md.includes("the churned number may include"), md);
+});
+
+test("yield baseline: without sprint-start.json it falls back to the current tree and says so", async () => {
+  const { dir, personas } = await sprintRepo();
+  await rm(join(dir, "sprint-start.json"));
+  await processRetro(dir, personas);
+  const e = await lastEntry(dir);
+  assert.equal(e.yield.baseline, "current-tree");
+  // the old behaviour: the fix edits at lines 5 and 8 count (and so does line 3), f.txt line 2 is outside the dirty hunk
+  assert.equal(e.yield.acceptedUnchanged, 2, JSON.stringify(e.yield));
+  assert.equal(e.yield.acceptedChurned, 3);
+  const md = await retroMd(dir);
+  assert.match(md, /baseline: the current tree \(no \.reviews\/sprint-start\.json\), so the churned number may include this sprint's own edits/);
+  assert.ok(!md.includes("the tree when the sprint started"), md);
+});
+
+test("yield baseline: a change of baseline between two sprints is flagged rather than silently compared", async () => {
+  const { dir, personas, headA } = await sprintRepo();
+  await writeFile(join(dir, "retro-history.json"), JSON.stringify([histEntry(1, headA, yieldOf(1, 1))])); // an old entry: no baseline field
+  await processRetro(dir, personas);
+  assert.match(await retroMd(dir), /change since the previous sprint: accepted 2 -> 5 \(\+3\), unchanged 1 -> 3 \(\+2\) \(the two sprints used different baselines/);
+});
+
+test("snapshot: the first one writes sprint-start.json and a later one never overwrites it", async () => {
+  const { root, dir } = await sprintRepo({ snapshot: false });
+  const run = () => spawnSync(process.execPath, [cliPath, "snapshot", root], { encoding: "utf8" });
+  const first = run();
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  assert.match(first.stdout, /also saved to \.reviews\/sprint-start\.json/);
+  const start = await readFile(join(dir, "sprint-start.json"), "utf8");
+  const snap1 = await readFile(join(dir, "snapshot.json"), "utf8");
+  const parsed = JSON.parse(start);
+  assert.match(parsed.head, /^[0-9a-f]{40}$/);
+  assert.match(parsed.files["f.txt"], /^[0-9a-f]{40}$/, "the content hash is kept");
+  // the fix phase changes the tree; the re-taken snapshot follows it, the sprint-start record does not
+  await writeFile(join(root, "a.txt"), "changed after the sprint started\n");
+  gitIn(root, "commit", "-q", "-a", "-m", "fix");
+  const second = run();
+  assert.equal(second.status, 0, second.stdout + second.stderr);
+  assert.match(second.stdout, /sprint-start\.json already exists/);
+  assert.equal(await readFile(join(dir, "sprint-start.json"), "utf8"), start);
+  assert.notEqual(await readFile(join(dir, "snapshot.json"), "utf8"), snap1);
+});
+
+// ---- unruled findings count against the sprint ----
+
+test("unruled: findings with no ruling and no fix, disputed ones included, are counted, the canary is not", async () => {
+  const { dir, personas } = await setupTracked();
+  const board = JSON.parse(await readFile(join(dir, "board.json"), "utf8"));
+  board.threads.push({ id: "qa:D", persona: "qa", finding: finding("D"), replies: [], state: "disputed-unruled" });
+  await writeFile(join(dir, "board.json"), JSON.stringify(board));
+  await plantCanaryOnBoard(dir, []); // an unruled canary thread must not count
+  const m = await computeMetrics(dir);
+  assert.equal(m.total.unruled, 2); // qa:B (agreed, no ruling) and qa:D (disputed-unruled)
+  const r = await processRetro(dir, personas);
+  assert.equal(r.trend.entry.totals.unruled, 2);
+  assert.match(await readFile(r.mdPath, "utf8"), /2 findings ended the sprint with no decision/);
+  assert.equal(JSON.parse(await readFile(r.metricsPath, "utf8")).total.unruled, 2);
+  // every thread decided: no sentence
+  const b2 = JSON.parse(await readFile(join(dir, "board.json"), "utf8"));
+  for (const t of b2.threads) if (!t.ruling && !t.fix) t.ruling = { target: t.id, ruling: "defer", reason: "r" };
+  await writeFile(join(dir, "board.json"), JSON.stringify(b2));
+  const r2 = await processRetro(dir, personas);
+  assert.equal(r2.trend.entry.totals.unruled, 0);
+  assert.ok(!(await readFile(r2.mdPath, "utf8")).includes("ended the sprint with no decision"));
+});
+
+test("unruled: lower is better, labelled in the trend, and an old entry without the field compares as n/a", async () => {
+  const mk = (unruled?: number): any => entryOf({ findings: 5, ...(unruled === undefined ? {} : { unruled }) } as any);
+  const line = (a: any, b: any) => describeTrend(a, b).find((x) => x.startsWith("unruled ")) ?? "";
+  assert.equal(line(mk(3), mk(0)), "unruled 3 -> 0 better");
+  assert.equal(line(mk(0), mk(2)), "unruled 0 -> 2 worse");
+  assert.equal(line(mk(2), mk(2)), "unruled 2 -> 2 same");
+  assert.equal(line(mk(), mk(1)), "unruled n/a -> 1 n/a");
+  assert.equal(line(mk(1), mk()), "unruled 1 -> n/a n/a");
+  // a whole retro run over an old history file on disk
+  const { dir, personas } = await setupTracked();
+  await writeFile(join(dir, "retro-history.json"), JSON.stringify([{ at: "t", head: null, boardHash: "o", totals: { findings: 3, accept: 1 }, canary: null }]));
+  const r = await processRetro(dir, personas);
+  assert.ok(r.trend.lines.includes("unruled n/a -> 1 n/a"), r.trend.lines.join("\n"));
 });

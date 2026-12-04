@@ -1,9 +1,9 @@
 import { readdir, readFile, writeFile, access, rename, rm, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
-import type { Thread } from "./board.ts";
+import { needsRuling, type Thread } from "./board.ts";
 import { canaryVerdict, readCanary, type Verdict } from "./canary.ts";
-import { runGit } from "./tree.ts";
+import { loadSprintStart, runGit, type Snapshot } from "./tree.ts";
 
 export interface PersonaMetrics {
   findings: number;
@@ -30,7 +30,7 @@ export interface PersonaMetrics {
 export interface Metrics {
   threads: number;
   personas: Record<string, PersonaMetrics>;
-  total: { relocatedAnchors: number; goneAnchors: number; rejectedPosts: number; ledgerSize: number; reopened: number };
+  total: { relocatedAnchors: number; goneAnchors: number; rejectedPosts: number; ledgerSize: number; reopened: number; unruled: number };
   /** present only when a canary was planted; its persona is left out of everything above */
   canary?: { id: string; persona: string; verdict: Verdict; detail: string };
 }
@@ -60,7 +60,11 @@ export async function computeMetrics(reviewsDir: string): Promise<Metrics> {
   // persona names come from directory and author names: no prototype, so "__proto__" and "constructor" are plain keys
   const personas: Record<string, PersonaMetrics> = Object.create(null);
   const get =(p: string) => (personas[p] ??= blank());
-  const total = { relocatedAnchors: 0, goneAnchors: 0, rejectedPosts: 0, ledgerSize: 0, reopened: 0 };
+  // findings that ended the sprint with neither a ruling nor a fix: no-ruling threads plus disputed ones nobody ruled
+  const total = {
+    relocatedAnchors: 0, goneAnchors: 0, rejectedPosts: 0, ledgerSize: 0, reopened: 0,
+    unruled: needsRuling(threads).length + threads.filter((t) => t.state === "disputed-unruled" && !t.ruling && !t.fix).length,
+  };
 
   const anchors = (t: Thread): { who: string; a: any }[] => [
     ...t.replies.map((r) => ({ who: r.author, a: r.anchor })),
@@ -109,6 +113,8 @@ export interface TrendTotals {
   findings: number; accept: number; reject: number; defer: number;
   /** absent in history entries written before 0.6.0 */
   needsInfo: number;
+  /** findings that ended the sprint with no ruling and no fix; absent in history entries written before 0.7.0 */
+  unruled: number;
   uncorroborated: number; agreed: number; challenges: number;
   repliesWritten: number; rejectedPosts: number; goneAnchors: number; relocatedAnchors: number; fixesVerified: number; fixesUnverified: number; reopened: number;
 }
@@ -124,7 +130,11 @@ export interface YieldStats {
   notFixedVerdicts: number;
   /** how many agents the sprint spawned (the `--agents` flag), null when not given */
   agents: number | null;
+  /** what the churned/unchanged split was measured against; absent in entries written before 0.7.0, which used the current tree */
+  baseline?: Baseline;
 }
+/** `sprint-start`: the tree the reviewers read (.reviews/sprint-start.json); `current-tree`: the working tree now, which includes this sprint's own fix edits. */
+export type Baseline = "sprint-start" | "current-tree";
 export interface HistoryEntry {
   at: string; head: string | null; boardHash: string; totals: TrendTotals; canary: Verdict | null; yield?: YieldStats;
   /** birth time of the sprint's `.reviews` folder (see `sprintIdFor`); absent in old entries and where the filesystem has none */
@@ -148,11 +158,11 @@ export function previousSprint(history: HistoryEntry[]): HistoryEntry | undefine
 }
 
 const TOTAL_KEYS: (keyof TrendTotals)[] = [
-  "findings", "accept", "reject", "defer", "needsInfo", "uncorroborated", "agreed", "challenges", "repliesWritten",
+  "findings", "accept", "reject", "defer", "needsInfo", "unruled", "uncorroborated", "agreed", "challenges", "repliesWritten",
   "rejectedPosts", "goneAnchors", "relocatedAnchors", "fixesVerified", "fixesUnverified", "reopened",
 ];
 /** which direction is better, only where it is unambiguous; everything else is reported as n/a */
-const BETTER: Partial<Record<keyof TrendTotals, 1 | -1>> = { challenges: 1, uncorroborated: -1, rejectedPosts: -1, fixesVerified: 1 };
+const BETTER: Partial<Record<keyof TrendTotals, 1 | -1>> = { challenges: 1, uncorroborated: -1, rejectedPosts: -1, fixesVerified: 1, unruled: -1 };
 /**
  * Totals compared as a share of the sprint's findings, because the sprints differ in size: 14 of 30 findings uncorroborated
  * followed by 10 of 18 is a rise (47% to 56%) even though the count fell. Challenges are compared per finding for the same
@@ -173,6 +183,7 @@ export function trendTotals(metrics: Metrics, threads: Thread[]): TrendTotals {
     reject: sum((p) => p.rulings.reject ?? 0),
     defer: sum((p) => p.rulings.defer ?? 0),
     needsInfo: sum((p) => p.rulings["needs-info"] ?? 0),
+    unruled: metrics.total.unruled,
     uncorroborated: state("uncorroborated"),
     agreed: state("agreed"),
     challenges: sum((p) => p.challengesReceived),
@@ -196,12 +207,16 @@ export function describeTrend(prev: HistoryEntry | undefined, cur: HistoryEntry)
     const a = num(prev.totals?.[k]);
     const b = num(cur.totals[k]);
     const d = b - a;
-    if (k === "needsInfo" && (prev.totals?.[k] === undefined || cur.totals[k] === undefined)) {
+    if ((k === "needsInfo" || k === "unruled") && (prev.totals?.[k] === undefined || cur.totals[k] === undefined)) {
       // an entry from before this total existed has nothing to compare with
       lines.push(`${k} ${prev.totals?.[k] === undefined ? "n/a" : a} -> ${cur.totals[k] === undefined ? "n/a" : b} n/a`);
       continue;
     }
     const dir = BETTER[k];
+    if (k === "unruled") {
+      lines.push(`${k} ${a} -> ${b} ${d === 0 ? "same" : d < 0 ? "better" : "worse"}`);
+      continue;
+    }
     if (SHARE_KEYS.includes(k)) {
       // an entry from before the field existed has no usable finding count: compare as n/a
       const fa = num(prev.totals?.findings);
@@ -241,9 +256,13 @@ export function describeTrend(prev: HistoryEntry | undefined, cur: HistoryEntry)
 
 export interface Classification {
   status: "ok" | "no-previous" | "git-unavailable";
-  /** ids of accepted threads anchored in code that changed since the previous head (or in a file that did not exist then) */
+  /** ids of accepted threads anchored in code that changed between the previous head and the baseline (or in a file that did not exist then) */
   churned: string[];
   unchanged: string[];
+  /** what "changed" was measured against */
+  baseline: Baseline;
+  /** the sprint-start commit when baseline is `sprint-start` */
+  startHead?: string;
 }
 
 const posix = (p: string) => p.replace(/\\/g, "/").replace(/^\.\//, "");
@@ -270,24 +289,38 @@ export function parseChangedRanges(diff: string): Map<string, [number, number][]
   return ranges;
 }
 
+const DIFF_ARGS = ["-c", "core.quotepath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/"];
+
 /**
- * Split the accepted threads into CHURNED (the file did not exist at the previous sprint's head, or the line is inside a hunk
- * of `git diff -U0 <head>`, so uncommitted edits count) and UNCHANGED. Never throws: no previous head or any git failure
- * classifies nothing.
+ * Split the accepted threads into CHURNED and UNCHANGED: did the code change between the previous sprint and the moment this
+ * sprint's reviewers read it? Never throws: no previous head or any git failure classifies nothing.
+ *
+ * With a sprint-start record (`.reviews/sprint-start.json`, written by the first `snapshot`), a finding is churned when its file
+ * did not exist at `prevHead`, or its line is inside a hunk of `git diff -U0 <prevHead> <startHead>` (the anchors are positions
+ * in the tree the reviewers read, so they are compared with the new-side line numbers of that diff), or its file was modified
+ * or untracked when the sprint started (file level: the contents then were not stored). Edits made after the sprint started,
+ * the fix phase above all, do not count.
+ *
+ * Without one (older sprints, or `snapshot` never run) it falls back to `git diff -U0 <prevHead>` against the current working
+ * tree, which does include this sprint's own edits, and the result says so (`baseline: "current-tree"`).
  */
-export function classifyAccepted(repoRoot: string, prevHead: string | null | undefined, accepted: Thread[]): Classification {
-  const none = (status: Classification["status"]): Classification => ({ status, churned: [], unchanged: [] });
+export function classifyAccepted(repoRoot: string, prevHead: string | null | undefined, accepted: Thread[], start?: Pick<Snapshot, "head" | "files">): Classification {
+  const baseline: Baseline = start ? "sprint-start" : "current-tree";
+  const none = (status: Classification["status"]): Classification => ({ status, churned: [], unchanged: [], baseline, ...(start ? { startHead: start.head } : {}) });
   if (!prevHead) return none("no-previous");
   try {
     const inHead = new Set(runGit(repoRoot, ["ls-tree", "-r", "-z", "--name-only", prevHead]).split("\0").filter(Boolean).map(posix));
-    const untracked = new Set(runGit(repoRoot, ["ls-files", "-z", "--others", "--exclude-standard"]).split("\0").filter(Boolean).map(posix));
-    const diff = runGit(repoRoot, ["-c", "core.quotepath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", prevHead]);
+    // files that count as churned wholesale: dirty at sprint start, or (fallback) untracked now
+    const dirty = start
+      ? new Set(Object.keys(start.files).map(posix))
+      : new Set(runGit(repoRoot, ["ls-files", "-z", "--others", "--exclude-standard"]).split("\0").filter(Boolean).map(posix));
+    const diff = runGit(repoRoot, [...DIFF_ARGS, prevHead, ...(start ? [start.head] : [])]);
     const ranges = parseChangedRanges(diff);
     const result = none("ok");
     for (const t of accepted) {
       const file = posix(String(t.finding.file));
       const line = t.finding.line;
-      const churned = !inHead.has(file) || untracked.has(file) || (ranges.get(file) ?? []).some(([a, b]) => line >= a && line <= b);
+      const churned = !inHead.has(file) || dirty.has(file) || (ranges.get(file) ?? []).some(([a, b]) => line >= a && line <= b);
       (churned ? result.churned : result.unchanged).push(t.id);
     }
     return result;
@@ -311,6 +344,7 @@ export function computeYield(threads: Thread[], cls: Classification, agents: num
     acceptedBySeverity,
     notFixedVerdicts: threads.reduce((n, t) => n + t.replies.filter((r) => r.kind === "not-fixed").length, 0),
     agents,
+    baseline: cls.baseline,
   };
 }
 
@@ -327,6 +361,11 @@ export function describeYield(history: HistoryEntry[], cls: Classification): str
   if (cls.status === "ok") {
     out.push(`accepted this sprint: ${cur.accepted} (${cls.churned.length} in churned code, ${cls.unchanged.length} in unchanged code)`);
     out.push(`unchanged-code findings: ${cls.unchanged.length ? cls.unchanged.join(", ") : "none"}`);
+    out.push(
+      cls.baseline === "sprint-start"
+        ? `baseline: the tree when the sprint started (${(cls.startHead ?? "").slice(0, 8)}), so this sprint's own fix edits do not count; a file that was already modified or untracked then counts as churned as a whole file, because its contents at that moment were not stored`
+        : "baseline: the current tree (no .reviews/sprint-start.json), so the churned number may include this sprint's own edits",
+    );
   } else {
     out.push(`accepted this sprint: ${cur.accepted} (not classified: ${cls.status === "no-previous" ? "no previous sprint to compare" : "git unavailable"})`);
   }
@@ -338,9 +377,11 @@ export function describeYield(history: HistoryEntry[], cls: Classification): str
   } else {
     out.push("agents: not given (use --agents <N> to see what each accepted finding cost)");
   }
+  // an entry without a baseline field was measured against the current tree
+  const mixed = prev && (prev.baseline ?? "current-tree") !== (cur.baseline ?? "current-tree");
   out.push(
     prev
-      ? `change since the previous sprint: accepted ${delta(countOrNull(prev.accepted), cur.accepted)}, unchanged ${delta(countOrNull(prev.acceptedUnchanged), cur.acceptedUnchanged)}`
+      ? `change since the previous sprint: accepted ${delta(countOrNull(prev.accepted), cur.accepted)}, unchanged ${delta(countOrNull(prev.acceptedUnchanged), cur.acceptedUnchanged)}${mixed ? " (the two sprints used different baselines, so the unchanged counts are not directly comparable)" : ""}`
       : "change since the previous sprint: n/a",
   );
   const withYield = history.map(yieldOf).filter((y): y is YieldStats => !!y);
@@ -410,7 +451,7 @@ export async function recordTrend(reviewsDir: string, metrics: Metrics, threads:
   const sameSprint = last && (entry.sprintId && last.sprintId ? last.sprintId === entry.sprintId : last.boardHash === entry.boardHash);
   if (sameSprint) history.pop();
   const previous = previousSprint([...history, entry]);
-  const classification = classifyAccepted(repoRoot, previous?.head, threads.filter((t) => t.ruling?.ruling === "accept"));
+  const classification = classifyAccepted(repoRoot, previous?.head, threads.filter((t) => t.ruling?.ruling === "accept"), await loadSprintStart(reviewsDir));
   entry.yield = computeYield(threads, classification, opts.agents ?? null);
   history.push(entry);
   const yieldLines = describeYield(history, classification);
@@ -482,6 +523,7 @@ export function renderRetro(metrics: Metrics, proposals: Proposal[], trendLines?
   }
   const t = metrics.total;
   out.push("", `Totals: ${t.rejectedPosts} rejected posts, ${t.relocatedAnchors} relocated anchors, ${t.goneAnchors} anchors whose evidence was fixed away, ${t.reopened} reopened fixes, ledger of ${t.ledgerSize} accepted posts.`, "");
+  if (t.unruled > 0) out.push(`${t.unruled} findings ended the sprint with no decision (no ruling and no fix).`, "");
   out.push("## Canary", "");
   out.push(metrics.canary ? `CANARY ${metrics.canary.verdict}: ${one(metrics.canary.id)}. ${one(metrics.canary.detail)}` : "no canary planted", "");
   if (trendLines) {

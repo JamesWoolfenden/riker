@@ -69,9 +69,6 @@ export async function plantCanary(repoRoot: string, findingPath: string, persona
   if (typeof finding !== "object" || finding === null || Array.isArray(finding)) {
     throw new Error(`${findingPath} must hold one finding object, not an array or a scalar`);
   }
-  if (!["critical", "high", "medium"].includes(finding.severity)) {
-    throw new Error(`severity must be medium or higher (got ${JSON.stringify(finding.severity)}): a lower canary is not examined, because the arbiter only has to rule on medium and above unless somebody corroborates it`);
-  }
   const existing = await readCanary(reviews);
   if (existing) throw new Error(`a canary is already recorded (${existing.id}); report on it or remove ${canaryPath(reviews)} first`);
   const jsonPath = join(outDir, "findings.json");

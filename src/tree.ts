@@ -126,11 +126,33 @@ export function diffSnapshots(before: Snapshot, after: Snapshot): TreeDiff {
 
 export const snapshotPath = (reviewsDir: string) => join(reviewsDir, "snapshot.json");
 
+/**
+ * The tree as it was when the sprint started. `snapshot.json` is re-taken after every verified fix, so it cannot say what the
+ * reviewers read; this file is written once, by the first `snapshot` of a sprint, and never overwritten. It has the same shape
+ * as a snapshot: `files` lists what was modified or untracked at that moment (with content hashes), `head` is the commit.
+ */
+export const sprintStartPath = (reviewsDir: string) => join(reviewsDir, "sprint-start.json");
+
 export async function saveSnapshot(repoRoot: string, reviewsDir: string): Promise<Snapshot> {
   const snap = await takeSnapshot(repoRoot);
   await mkdir(reviewsDir, { recursive: true });
   await writeFile(snapshotPath(reviewsDir), JSON.stringify(snap, null, 2) + "\n");
+  try {
+    // flag "wx": create only, so a later snapshot (the sprint-review skill re-takes it after each fix) never replaces the sprint-start record
+    await writeFile(sprintStartPath(reviewsDir), JSON.stringify(snap, null, 2) + "\n", { flag: "wx" });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+  }
   return snap;
+}
+
+/** The sprint-start record, or undefined when there is none (an older sprint, or `snapshot` was never run) or it is unreadable. */
+export async function loadSprintStart(reviewsDir: string): Promise<Snapshot | undefined> {
+  try {
+    const j = JSON.parse(await readFile(sprintStartPath(reviewsDir), "utf8"));
+    if (j && typeof j.head === "string" && j.head && j.files && typeof j.files === "object" && !Array.isArray(j.files)) return j as Snapshot;
+  } catch { /* none, or unreadable */ }
+  return undefined;
 }
 
 export async function loadSnapshot(reviewsDir: string): Promise<Snapshot | undefined> {

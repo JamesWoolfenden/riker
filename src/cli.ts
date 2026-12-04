@@ -4,7 +4,7 @@ import { processBoard, needsRuling, waitingThreads } from "./board.ts";
 import { processRetro } from "./retro.ts";
 import { plantCanary, reportCanary } from "./canary.ts";
 import { access } from "node:fs/promises";
-import { checkTree, describeDiff, saveSnapshot, snapshotPath, loadSnapshot } from "./tree.ts";
+import { checkTree, describeDiff, saveSnapshot, snapshotPath, sprintStartPath, loadSnapshot } from "./tree.ts";
 import { processTasks } from "./tasks.ts";
 import { runTools, saveCrosscheck } from "./crosscheck.ts";
 
@@ -14,7 +14,7 @@ const USAGE = [
   "         with --persona: draft and outputs live in <repoRoot>/.reviews/<name>/",
   "       node src/cli.ts board <repoRoot> [--trust-gone]   merge findings, replies and arbiter rulings into .reviews/board.md",
   "       node src/cli.ts retro <repoRoot> [--personas <dir>] [--agents <N>]   metrics from the board plus validated prompt-change proposals, and the yield of accepted findings (--agents: how many agents the sprint spawned, a positive integer, for the cost per accepted finding)",
-  "       node src/cli.ts snapshot <repoRoot>   record the working tree (HEAD and a hash of every dirty file) before Phase 1",
+  "       node src/cli.ts snapshot <repoRoot>   record the working tree (HEAD and a hash of every dirty file) before Phase 1; the first one of a sprint also writes .reviews/sprint-start.json, which later snapshots never overwrite",
   "       node src/cli.ts tree <repoRoot> [--files]   compare the tree with the snapshot; exit 1 if it changed (--files lists changed paths only)",
   "       node src/cli.ts crosscheck <repoRoot> [--semgrep-config <cfg>]   run installed static analysers (semgrep, gosec, bandit) and save their hits for `board` to show beside each finding",
   "       node src/cli.ts canary <repoRoot> <finding.json> [--as <persona>]   plant one deliberately wrong finding (default persona maintainability) to test whether refinement and the arbiter catch it",
@@ -30,6 +30,7 @@ async function retro(repoRoot: string, personasDir: string, agents?: number): Pr
   console.log(`${r.metrics.threads} findings, ${Object.keys(r.metrics.personas).length} personas; ${r.accepted.length} proposal(s) accepted, ${r.rejected.length} rejected`);
   for (const x of r.rejected) console.log(`REJECTED proposal #${x.index}:\n  - ${x.errors.join("\n  - ")}`);
   if (r.trend.warning) console.log(`WARNING: ${r.trend.warning}`);
+  if (r.metrics.total.unruled > 0) console.log(`${r.metrics.total.unruled} findings ended the sprint with no decision`);
   console.log("Trend:");
   for (const l of r.trend.lines) console.log(`  ${l}`);
   console.log("Yield:");
@@ -77,8 +78,11 @@ async function crosscheck(repoRoot: string, semgrepConfig?: string): Promise<num
 
 async function snapshot(repoRoot: string): Promise<number> {
   const root = resolve(repoRoot);
-  const s = await saveSnapshot(root, join(root, ".reviews"));
+  const reviews = join(root, ".reviews");
+  const first = !(await access(sprintStartPath(reviews)).then(() => true, () => false));
+  const s = await saveSnapshot(root, reviews);
   console.log(`snapshot of ${s.head.slice(0, 8)} with ${Object.keys(s.files).length} modified or untracked file(s) saved to .reviews/snapshot.json`);
+  console.log(first ? "first snapshot of the sprint: also saved to .reviews/sprint-start.json (the baseline for the retro's Yield block; later snapshots leave it alone)" : "sprint-start.json already exists and was left as it is");
   return 0;
 }
 

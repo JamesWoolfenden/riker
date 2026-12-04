@@ -2,6 +2,17 @@
 
 All notable changes to riker. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.0] - 2026-12-03
+
+### Changed
+
+- The `retro` Yield block now classifies accepted findings against the tree the reviewers read, not the tree at the time `retro` runs. Before, churned meant "inside a hunk of `git diff -U0 <previous head>`, uncommitted edits included", so the sprint's own fix phase made findings it had just fixed look churned (the picard sprint reported 10 of 16 accepted findings churned, most in code that had not changed when they were read). The first `snapshot` of a sprint now also writes `.reviews/sprint-start.json` (the head, and every file modified or untracked at that moment with its content hash, in the same shape as `snapshot.json`); later snapshots, which the `sprint-review` skill re-takes after each verified fix, never overwrite it. With it, a finding is churned when its file did not exist at the previous history entry's `head`, when its line is inside a hunk (new-side numbers) of `git diff -U0 <previous head> <sprint-start head>`, or when its file was already modified or untracked at sprint start (file level only: the contents at that moment are not stored). Edits made after the sprint started do not count. When `sprint-start.json` is missing (older sprints, or `snapshot` never run) `retro` falls back to the old comparison against the current tree and prints `baseline: the current tree (no .reviews/sprint-start.json), so the churned number may include this sprint's own edits`; the yield entry records which baseline was used (`baseline`, optional, absent in older entries which used the current tree) and the change line notes when two sprints used different baselines.
+- `canary` no longer refuses a severity below medium. Since 0.6.0 the arbiter rules on every finding of every severity, so a low or info canary is examined like any other. Medium stays the recommended default, because a medium finding looks like something worth raising; the `sprint-review` skill and the README say so instead of claiming the arbiter would only have to rule on medium and above.
+
+### Added
+
+- Findings that ended the sprint with no ruling and no fix (`needsRuling` plus disputed threads nobody ruled, the canary left out) are counted: `retro-metrics.json` gets `total.unruled`, each history entry gets an optional `unruled` total (entries from before it compare as `n/a`), the trend shows it as a lower-is-better line such as `unruled 3 -> 0 better`, and `retro.md` and the console say `N findings ended the sprint with no decision` when N is above zero.
+
 ## [0.6.0] - 2026-12-02
 
 ### Changed

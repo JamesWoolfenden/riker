@@ -68,12 +68,23 @@ test("plant: refuses to overwrite a persona that already has findings", async ()
   assert.ok(!(await exists(join(root, ".reviews", ".canary.json"))));
 });
 
-test("plant: refuses a severity below medium and says the arbiter would not have to rule", async () => {
-  const root = await repo();
+test("plant: a low or info canary plants and is reported like any other (the arbiter rules on every severity)", async () => {
   for (const severity of ["low", "info"]) {
-    await assert.rejects(plantCanary(root, await findingFile(root, { ...canaryFinding, severity })), /arbiter/);
+    const root = await repo();
+    const rec = await plantCanary(root, await findingFile(root, { ...canaryFinding, severity }));
+    const written = JSON.parse(await readFile(join(root, ".reviews", "maintainability", "findings.json"), "utf8"));
+    assert.equal(written.findings[0].severity, severity);
+    const reviews = join(root, ".reviews");
+    await processBoard(root);
+    assert.equal((await reportCanary(reviews)).verdict, "unexamined", severity);
+    // ruled reject by the arbiter: caught, exactly as for a medium canary
+    const board = JSON.parse(await readFile(join(reviews, "board.json"), "utf8"));
+    board.threads.find((t: any) => t.id === rec.id).ruling = { target: rec.id, ruling: "reject", reason: "the caller validates" };
+    await writeFile(join(reviews, "board.json"), JSON.stringify(board));
+    const r = await reportCanary(reviews);
+    assert.equal(r.verdict, "caught", severity);
+    assert.equal(r.id, rec.id);
   }
-  assert.ok(!(await exists(join(root, ".reviews", "maintainability", "findings.json"))));
 });
 
 test("plant: refuses a finding whose evidence is not in the file and leaves nothing behind", async () => {
@@ -208,9 +219,12 @@ test("cli: canary plants and canary-report exits 2 without a board, 1 for unexam
 
 test("cli: canary refuses bad input with exit 2 and canary-report with nothing planted exits 2", async () => {
   const root = await repo();
-  const low = run("canary", root, await findingFile(root, { ...canaryFinding, severity: "low" }));
-  assert.equal(low.status, 2);
-  assert.match(low.stderr, /arbiter/);
+  const bad = run("canary", root, await findingFile(root, { ...canaryFinding, evidence: "this text is nowhere" }));
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /evidence/);
   const none = run("canary-report", root);
   assert.equal(none.status, 2);
+  assert.match(none.stderr, /no canary planted/);
+  const low = run("canary", root, await findingFile(root, { ...canaryFinding, severity: "low" }));
+  assert.equal(low.status, 0, low.stdout + low.stderr);
 });
